@@ -1,0 +1,271 @@
+/// macOS as Blood sees it: every system call the app makes, and small helpers around them. No decisions here.
+namespace app
+
+/// Any Objective-C, CoreFoundation or Network.framework object. Reference counts are by hand: see `keep` and `drop`.
+@derive(Copy, Eq) @repr(transparent) pub struct Obj { priv raw: u64 }
+@derive(Copy) @repr(C) pub struct Queue { priv opaque: u8 }
+
+
+pub extern service Kit {
+    // Objects
+    @objc_class("NSObject") fn object_class() -> objc.ObjcClass
+    @objc("new") fn new(c: objc.ObjcClass) -> Obj
+    @objc("alloc") fn alloc(c: objc.ObjcClass) -> Obj
+    @objc("retain") fn keep(o: Obj) -> Obj
+    @objc("release") fn drop(o: Obj)
+    @objc("autorelease") fn autorelease(o: Obj) -> Obj
+    @objc("isKindOfClass:") fn is_kind(o: Obj, c: objc.ObjcClass) -> bool
+    @objc_class("NSData") fn ns_data_class() -> objc.ObjcClass
+    @objc("initWithData:encoding:") fn decoded(s: Obj, data: Obj, encoding: u64) -> Option<Obj>
+    fn preference(key: Obj, app: Obj) -> Option<Obj> = "CFPreferencesCopyAppValue"
+    @objc("respondsToSelector:") fn responds(o: Obj, s: objc.ObjcSel) -> bool
+    @objc("instancesRespondToSelector:") fn instances_respond(c: objc.ObjcClass, s: objc.ObjcSel) -> bool
+    @objc("performSelector:withObject:afterDelay:") fn soon(o: Obj, s: objc.ObjcSel, arg: Option<Obj>, delay: f64)
+    fn new_class(superclass: objc.ObjcClass, name: std.ffi.CStr, extra: u64) -> objc.ObjcClass = "objc_allocateClassPair"
+    fn register_class(cls: objc.ObjcClass) = "objc_registerClassPair"
+    fn method(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn method2(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Option<Obj>) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn method_i(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, i32) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn attach(o: Obj, key: u64, value: Option<Obj>, policy: u64) = "objc_setAssociatedObject"
+    fn attached(o: Obj, key: u64) -> Option<Obj> = "objc_getAssociatedObject"
+
+    // Values
+    @objc_class("NSString") fn string_class() -> objc.ObjcClass
+    @objc_class("NSNumber") fn number_class() -> objc.ObjcClass
+    @objc_class("NSMutableDictionary") fn dictionary_class() -> objc.ObjcClass
+    @objc_class("NSMutableArray") fn array_class() -> objc.ObjcClass
+    @objc("stringWithUTF8String:") fn string(c: objc.ObjcClass, s: std.ffi.CStr) -> Obj
+    @objc("UTF8String") fn utf8(o: Obj) -> Option<std.ffi.CStr>
+    @objc("numberWithUnsignedLongLong:") fn number(c: objc.ObjcClass, n: u64) -> Obj
+    @objc("unsignedLongLongValue") fn u64_value(o: Obj) -> u64
+    @objc("dictionary") fn dictionary(c: objc.ObjcClass) -> Obj
+    @objc("setObject:forKey:") fn put(d: Obj, value: Obj, key: Obj)
+    @objc("objectForKey:") fn get(d: Obj, key: Obj) -> Option<Obj>
+    @objc("array") fn array(c: objc.ObjcClass) -> Obj
+    @objc("addObject:") fn push(a: Obj, value: Obj)
+    @objc("count") fn count(a: Obj) -> u64
+    @objc("objectAtIndex:") fn at(a: Obj, i: u64) -> Obj
+    @objc("length") fn data_len(d: Obj) -> u64
+    @objc("getBytes:length:") fn data_bytes(d: Obj, @ptr mut into: [u8], n: u64)
+
+    // This Mac
+    @objc_class("NSHost") fn host_class() -> objc.ObjcClass
+    @objc("currentHost") fn host(c: objc.ObjcClass) -> Obj
+    @objc("localizedName") fn localized_name(o: Obj) -> Option<Obj>
+    @objc_class("NSProcessInfo") fn process_class() -> objc.ObjcClass
+    @objc("processInfo") fn process(c: objc.ObjcClass) -> Obj
+    @objc("arguments") fn arguments(p: Obj) -> Obj
+    fn home() -> Obj = "NSHomeDirectory"
+    @objc_class("NSBundle") fn bundle_class() -> objc.ObjcClass
+    @objc("mainBundle") fn bundle(c: objc.ObjcClass) -> Obj
+    @objc("objectForInfoDictionaryKey:") fn info(b: Obj, key: Obj) -> Option<Obj>
+    @objc_class("NSRunningApplication") fn running_class() -> objc.ObjcClass
+    @objc("runningApplicationsWithBundleIdentifier:") fn running(c: objc.ObjcClass, id: Obj) -> Obj
+
+    // Later, on the main queue
+    @c_symbol("_dispatch_main_q") fn main_queue() -> std.ffi.Ptr<Queue>
+    fn time(base: u64, delta: i64) -> u64 = "dispatch_time"
+    fn after(when: u64, q: std.ffi.Ptr<Queue>, ctx: u64, f: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_after_f"
+    fn after_block(when: u64, q: std.ffi.Ptr<Queue>, f: objc.ObjcBlock<fn() -> ()>) = "dispatch_after"
+    @objc_block("repeatable") fn plain_block(f: () -> ()) -> objc.ObjcBlock<fn() -> ()>
+
+    // The app, its icon and its menu
+    @objc_class("NSApplication") fn app_class() -> objc.ObjcClass
+    @objc("sharedApplication") fn app(c: objc.ObjcClass) -> Obj
+    @objc("setActivationPolicy:") fn set_policy(a: Obj, p: i64) -> bool
+    @objc("activateIgnoringOtherApps:") fn activate(a: Obj, yes: bool)
+    @objc("run") fn run(a: Obj)
+    @objc("terminate:") fn terminate(a: Obj, s: Option<Obj>)
+    @objc_class("NSStatusBar") fn bar_class() -> objc.ObjcClass
+    @objc("systemStatusBar") fn bar(c: objc.ObjcClass) -> Obj
+    @objc("statusItemWithLength:") fn status_item(b: Obj, length: f64) -> Obj
+    @objc("button") fn button(b: Obj) -> Option<Obj>
+    @objc("setToolTip:") fn set_tooltip(b: Obj, s: Obj)
+    @objc_class("NSMenu") fn menu_class() -> objc.ObjcClass
+    @objc_class("NSMenuItem") fn item_class() -> objc.ObjcClass
+    @objc("separatorItem") fn separator(c: objc.ObjcClass) -> Obj
+    @objc("initWithTitle:action:keyEquivalent:") fn item_init(i: Obj, title: Obj, action: Option<objc.ObjcSel>, key: Obj) -> Obj
+    @objc("addItem:") fn add_item(m: Obj, i: Obj)
+    @objc("removeAllItems") fn clear(m: Obj)
+    @objc("itemArray") fn items(m: Obj) -> Obj
+    @objc("cancelTracking") fn close_menu(m: Obj)
+    @objc("menu") fn menu_of(i: Obj) -> Option<Obj>
+    @objc("submenu") fn submenu(i: Obj) -> Option<Obj>
+    @objc("setSubmenu:") fn set_submenu(i: Obj, m: Obj)
+    @objc("setMenu:") fn set_menu(i: Obj, m: Obj)
+    @objc("title") fn title(i: Obj) -> Obj
+    @objc("setTitle:") fn set_title(i: Obj, s: Obj)
+    @objc("setAttributedTitle:") fn set_attributed_title(i: Obj, s: Obj)
+    @objc("isSeparatorItem") fn is_separator(i: Obj) -> bool
+    @objc("isEnabled") fn is_enabled(i: Obj) -> bool
+    @objc("setEnabled:") fn set_enabled(i: Obj, yes: bool)
+    @objc("state") fn state(i: Obj) -> i64
+    @objc("setState:") fn set_state(i: Obj, s: i64)
+    @objc("isHighlighted") fn is_highlighted(i: Obj) -> bool
+    @objc("setTarget:") fn set_target(i: Obj, t: Obj)
+    @objc("setDelegate:") fn set_delegate(i: Obj, d: Option<Obj>)
+    @objc("representedObject") fn represented(i: Obj) -> Option<Obj>
+    @objc("setRepresentedObject:") fn set_represented(i: Obj, o: Obj)
+    @objc("view") fn view(i: Obj) -> Option<Obj>
+    @objc("setView:") fn set_view(i: Obj, v: Obj)
+
+    // Drawing a row
+    @objc_class("NSView") fn view_class() -> objc.ObjcClass
+    @objc("initWithFrame:") fn init_frame(v: Obj, move r: objc.CgRect) -> Obj
+    @objc("setAutoresizingMask:") fn set_autoresizing(v: Obj, m: u64)
+    @objc("bounds") fn bounds(v: Obj) -> objc.CgRect
+    @objc("setNeedsDisplay:") fn set_needs_display(v: Obj, yes: bool)
+    @objc("enclosingMenuItem") fn enclosing_item(v: Obj) -> Option<Obj>
+    @objc("bitmapImageRepForCachingDisplayInRect:") fn bitmap(v: Obj, move r: objc.CgRect) -> Obj
+    @objc("cacheDisplayInRect:toBitmapImageRep:") fn draw_into(v: Obj, move r: objc.CgRect, b: Obj)
+    @objc("representationUsingType:properties:") fn encoded(b: Obj, kind: u64, properties: Obj) -> Obj
+    @objc("writeToFile:atomically:") fn write_file(d: Obj, path: Obj, atomically: bool) -> bool
+    @objc_class("NSBezierPath") fn path_class() -> objc.ObjcClass
+    @objc("bezierPathWithOvalInRect:") fn oval(c: objc.ObjcClass, move r: objc.CgRect) -> Obj
+    @objc("bezierPathWithRoundedRect:xRadius:yRadius:") fn rounded(c: objc.ObjcClass, move r: objc.CgRect, x: f64, y: f64) -> Obj
+    @objc("fill") fn fill(p: Obj)
+    @objc_class("NSColor") fn color_class() -> objc.ObjcClass
+    @objc("colorWithWhite:alpha:") fn gray(c: objc.ObjcClass, white: f64, alpha: f64) -> Obj
+    @objc("controlAccentColor") fn accent(c: objc.ObjcClass) -> Obj
+    @objc("labelColor") fn label_color(c: objc.ObjcClass) -> Obj
+    @objc("secondaryLabelColor") fn secondary_color(c: objc.ObjcClass) -> Obj
+    @objc("setFill") fn set_fill(c: Obj)
+    @objc_class("NSImage") fn image_class() -> objc.ObjcClass
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol(c: objc.ObjcClass, name: Obj, what: Option<Obj>) -> Option<Obj>
+    @objc("setImage:") fn set_image(b: Obj, i: Option<Obj>)
+    @objc_class("NSImageSymbolConfiguration") fn symbol_class() -> objc.ObjcClass
+    @objc("configurationWithPointSize:weight:") fn symbol_size(c: objc.ObjcClass, size: f64, weight: f64) -> Obj
+    @objc("configurationWithPaletteColors:") fn symbol_colors(c: objc.ObjcClass, colors: Obj) -> Obj
+    @objc("configurationByApplyingConfiguration:") fn symbol_both(c: Obj, more: Obj) -> Obj
+    @objc("imageWithSymbolConfiguration:") fn configured(i: Obj, c: Obj) -> Option<Obj>
+    @objc("size") fn size(i: Obj) -> objc.CgSize
+    @objc("drawInRect:") fn draw_image(i: Obj, move r: objc.CgRect)
+    @objc_class("NSFont") fn font_class() -> objc.ObjcClass
+    @objc("menuFontOfSize:") fn menu_font(c: objc.ObjcClass, size: f64) -> Obj
+    @objc("monospacedDigitSystemFontOfSize:weight:") fn digits_font(c: objc.ObjcClass, size: f64, weight: f64) -> Obj
+    @objc_class("NSMutableParagraphStyle") fn paragraph_class() -> objc.ObjcClass
+    @objc("setLineBreakMode:") fn set_line_break(p: Obj, m: u64)
+    @objc("sizeWithAttributes:") fn text_size(s: Obj, attributes: Obj) -> objc.CgSize
+    @objc("drawInRect:withAttributes:") fn draw_text(s: Obj, move r: objc.CgRect, attributes: Obj)
+    @objc_class("NSMutableAttributedString") fn attributed_class() -> objc.ObjcClass
+    @objc("initWithString:attributes:") fn attributed_init(s: Obj, text: Obj, attributes: Option<Obj>) -> Obj
+    @objc("appendAttributedString:") fn attributed_append(s: Obj, more: Obj)
+
+    // Alerts and the clipboard
+    @objc_class("NSAlert") fn alert_class() -> objc.ObjcClass
+    @objc("setMessageText:") fn set_message(a: Obj, s: Obj)
+    @objc("setInformativeText:") fn set_informative(a: Obj, s: Obj)
+    @objc("addButtonWithTitle:") fn add_button(a: Obj, s: Obj) -> Obj
+    @objc("setAccessoryView:") fn set_accessory(a: Obj, v: Obj)
+    @objc("runModal") fn run_modal(a: Obj) -> i64
+    @objc_class("NSTextField") fn field_class() -> objc.ObjcClass
+    @objc("labelWithString:") fn label(c: objc.ObjcClass, s: Obj) -> Obj
+    @objc("textFieldWithString:") fn field(c: objc.ObjcClass, s: Obj) -> Obj
+    @objc("setPlaceholderString:") fn set_placeholder(f: Obj, s: Obj)
+    @objc("setAlignment:") fn set_alignment(f: Obj, a: i64)
+    @objc("setFont:") fn set_font(f: Obj, font: Obj)
+    @objc("setSelectable:") fn set_selectable(f: Obj, yes: bool)
+    @objc("setFrame:") fn set_frame(f: Obj, move r: objc.CgRect)
+    @objc("stringValue") fn string_value(f: Obj) -> Obj
+    @objc_class("NSPasteboard") fn pasteboard_class() -> objc.ObjcClass
+    @objc("generalPasteboard") fn pasteboard(c: objc.ObjcClass) -> Obj
+    @objc("clearContents") fn clear_pasteboard(p: Obj) -> i64
+    @objc("setString:forType:") fn set_pasteboard(p: Obj, s: Obj, kind: Obj) -> bool
+
+    // Displays
+    fn online_displays(max: u32, @ptr mut ids: [u32], mut count: u32) -> i32 = "CGGetOnlineDisplayList"
+    fn is_builtin(id: u32) -> u32 = "CGDisplayIsBuiltin"
+    fn on_displays(f: std.ffi.CFn<fn(u32, u32, u64) -> ()>, ctx: u64) -> i32 = "CGDisplayRegisterReconfigurationCallback"
+    @objc_class("NSScreen") fn screen_class() -> objc.ObjcClass
+    @objc("screens") fn screens(c: objc.ObjcClass) -> Obj
+    @objc("deviceDescription") fn screen_info(s: Obj) -> Obj
+
+    // Docks and hubs, sleep and power
+    fn matching(name: std.ffi.CStr) -> Obj = "IOServiceMatching"
+    fn services(port: u32, move match_: Obj, mut found: u32) -> i32 = "IOServiceGetMatchingServices"
+    fn next_service(iterator: u32) -> u32 = "IOIteratorNext"
+    fn drop_service(o: u32) -> i32 = "IOObjectRelease"
+    fn service_name(o: u32, @ptr mut name: [u8]) -> i32 = "IORegistryEntryGetName"
+    fn property(o: u32, key: Obj, allocator: u64, options: u32) -> Option<Obj> = "IORegistryEntryCreateCFProperty"
+    fn notification_port(port: u32) -> u64 = "IONotificationPortCreate"
+    fn notify_on(port: u64, q: std.ffi.Ptr<Queue>) = "IONotificationPortSetDispatchQueue"
+    fn on_service(port: u64, kind: std.ffi.CStr, move match_: Obj, f: std.ffi.CFn<fn(u64, u32) -> ()>, ctx: u64, mut iterator: u32) -> i32 = "IOServiceAddMatchingNotification"
+    fn on_power(ctx: u64, mut port: u64, f: std.ffi.CFn<fn(u64, u32, u32, i64) -> ()>, mut notifier: u32) -> u32 = "IORegisterForSystemPower"
+    fn allow_power_change(root: u32, token: i64) -> i32 = "IOAllowPowerChange"
+    fn power_sources() -> Option<Obj> = "IOPSCopyPowerSourcesInfo"
+    fn power_source(info: Obj) -> Option<Obj> = "IOPSGetProvidingPowerSourceType"
+
+    // The local network
+    @c_symbol("_nw_parameters_configure_protocol_disable") fn nw_off() -> std.ffi.Ptr<u64>
+    @c_symbol("_nw_parameters_configure_protocol_default_configuration") fn nw_default() -> std.ffi.Ptr<u64>
+    @c_symbol("_nw_content_context_default_message") fn nw_message() -> std.ffi.Ptr<u64>
+    fn nw_tcp(tls: u64, tcp: u64) -> Obj = "nw_parameters_create_secure_tcp"
+    fn nw_listener(p: Obj) -> Option<Obj> = "nw_listener_create"
+    fn nw_bonjour(name: std.ffi.CStr, kind: std.ffi.CStr, domain: Option<std.ffi.CStr>) -> Obj = "nw_advertise_descriptor_create_bonjour_service"
+    fn nw_advertise(l: Obj, d: Obj) = "nw_listener_set_advertise_descriptor"
+    fn nw_listener_queue(l: Obj, q: std.ffi.Ptr<Queue>) = "nw_listener_set_queue"
+    fn nw_listener_state(l: Obj, f: objc.ObjcBlock<fn(i32, Option<Obj>) -> ()>) = "nw_listener_set_state_changed_handler"
+    fn nw_listener_accept(l: Obj, f: objc.ObjcBlock<fn(Obj) -> ()>) = "nw_listener_set_new_connection_handler"
+    fn nw_listener_start(l: Obj) = "nw_listener_start"
+    fn nw_listener_cancel(l: Obj) = "nw_listener_cancel"
+    fn nw_browse_bonjour(kind: std.ffi.CStr, domain: Option<std.ffi.CStr>) -> Obj = "nw_browse_descriptor_create_bonjour_service"
+    fn nw_browser(d: Obj, p: Obj) -> Obj = "nw_browser_create"
+    fn nw_browser_queue(b: Obj, q: std.ffi.Ptr<Queue>) = "nw_browser_set_queue"
+    fn nw_browser_state(b: Obj, f: objc.ObjcBlock<fn(i32, Option<Obj>) -> ()>) = "nw_browser_set_state_changed_handler"
+    fn nw_browser_results(b: Obj, f: objc.ObjcBlock<fn(Option<Obj>, Option<Obj>, bool) -> ()>) = "nw_browser_set_browse_results_changed_handler"
+    fn nw_browser_start(b: Obj) = "nw_browser_start"
+    fn nw_browser_cancel(b: Obj) = "nw_browser_cancel"
+    fn nw_result_endpoint(r: Obj) -> Obj = "nw_browse_result_copy_endpoint"
+    fn nw_service_name(e: Obj) -> Option<std.ffi.CStr> = "nw_endpoint_get_bonjour_service_name"
+    fn nw_error_code(e: Obj) -> i32 = "nw_error_get_error_code"
+    fn nw_connection(e: Obj, p: Obj) -> Obj = "nw_connection_create"
+    fn nw_connection_queue(c: Obj, q: std.ffi.Ptr<Queue>) = "nw_connection_set_queue"
+    fn nw_connection_state(c: Obj, f: objc.ObjcBlock<fn(i32, Option<Obj>) -> ()>) = "nw_connection_set_state_changed_handler"
+    fn nw_connection_quiet(c: Obj, nobody: u64) = "nw_connection_set_state_changed_handler"
+    fn nw_connection_start(c: Obj) = "nw_connection_start"
+    fn nw_connection_cancel(c: Obj) = "nw_connection_cancel"
+    fn nw_send(c: Obj, d: Obj, context: u64, complete: bool, sent: objc.ObjcBlock<fn(Option<Obj>) -> ()>) = "nw_connection_send"
+    fn nw_receive(c: Obj, least: u32, most: u32, f: objc.ObjcBlock<fn(Option<Obj>, Option<Obj>, bool, Option<Obj>) -> ()>) = "nw_connection_receive"
+    fn data(@ptr bytes: [u8], n: u64, q: u64, destructor: u64) -> Obj = "dispatch_data_create"
+    @objc_block("repeatable") fn state_block(f: (i32, Option<Obj>) -> ()) -> objc.ObjcBlock<fn(i32, Option<Obj>) -> ()>
+    @objc_block("repeatable") fn accept_block(f: Obj -> ()) -> objc.ObjcBlock<fn(Obj) -> ()>
+    @objc_block("repeatable") fn results_block(f: (Option<Obj>, Option<Obj>, bool) -> ()) -> objc.ObjcBlock<fn(Option<Obj>, Option<Obj>, bool) -> ()>
+    @objc_block("repeatable") fn sent_block(f: Option<Obj> -> ()) -> objc.ObjcBlock<fn(Option<Obj>) -> ()>
+    @objc_block("repeatable") fn data_block(f: (Option<Obj>, Option<Obj>, bool, Option<Obj>) -> ()) -> objc.ObjcBlock<fn(Option<Obj>, Option<Obj>, bool, Option<Obj>) -> ()>
+}
+
+/// Everything a callback from macOS may use.
+pub bundle Os = { Kit, Blue, Calls, objc.Runtime, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live }
+
+pub fn ns(s: str) -> Obj needs { Os } {
+    provide { std.mem.Arena } { Kit.string(Kit.string_class(), std.ffi.CStr.from_str(s) ?? c"?") }
+}
+pub fn sel(s: std.ffi.CStr) -> objc.ObjcSel needs { Os } { objc.Runtime.sel_register(s) }
+pub fn text(o: Option<Obj>) -> str needs { Os } {
+    let .Some(s) = o else { return "" }
+    if !Kit.is_kind(s, Kit.string_class()) { return "" }
+    let .Some(c) = Kit.utf8(s) else { return "" }
+    c.to_str() ?? ""
+}
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> objc.CgRect { objc.CgRect.new(x, y, w, h) }
+
+/// Milliseconds that only go forward.
+pub fn now() -> u64 needs { Os } { std.sys.Clock.now() / 1000000 }
+/// Seconds since 1970.
+pub fn wall() -> i64 needs { Os } { std.sys.Clock.wall().ns / 1000000000 }
+pub fn random(n: u64) -> Vec<u8> needs { Os } {
+    let bytes = std.sys.Random.bytes(n) ?? []
+    assert bytes.len() == n
+    bytes
+}
+
+/// Remembers which app an Objective-C object belongs to.
+pub fn mark(o: Obj, h: u64) needs { Os } { Kit.attach(o, 1, .Some(Kit.number(Kit.number_class(), h)), 1) }
+pub fn mark_call(o: Obj, call: u32) needs { Os } { Kit.attach(o, 2, .Some(Kit.number(Kit.number_class(), call.to_u64())), 1) }
+pub fn home_of(o: Obj) -> u64 needs { Os } { if Kit.attached(o, 1) is .Some(n) { Kit.u64_value(n) } else { 0 } }
+pub fn call_of(o: Obj) -> u32 needs { Os } { if Kit.attached(o, 2) is .Some(n) { Kit.u64_value(n).to_u32() } else { 0 } }
+
+pub fn in_ms(ms: u64, move b: objc.ObjcBlock<fn() -> ()>) needs { Os } {
+    Kit.after_block(Kit.time(0, ms.to_i64() * 1000000), Kit.main_queue(), b)
+    objc.block_release(move b)
+}

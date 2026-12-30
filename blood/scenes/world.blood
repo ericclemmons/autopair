@@ -1,0 +1,428 @@
+/// Everything around two Macs that run the real `core`: a keyboard, a network, macOS, people and time.
+/// It writes down what somebody at the desk would see, and never asks the code what it believes, except for what the menu shows.
+namespace scenes
+
+@derive(Copy, Eq, Show) pub enum Who { Desk, Laptop }
+pub const BOTH: [Who; 2] = [.Desk, .Laptop]
+pub fn Who.other(w: Who) -> Who { if w == .Desk { .Laptop } else { .Desk } }
+priv fn Who.at(w: Who) -> u64 { if w == .Desk { 0 } else { 1 } }
+
+/// What people and the outside can do.
+@derive(Copy, Eq, Show) pub enum Step {
+    Dock { who: Who }
+    Undock { who: Who }
+    Flap { who: Who }
+    Close { who: Who }
+    /// Its display stays plugged in, but gives no power.
+    CloseOnBattery { who: Who }
+    Open { who: Who }
+    LeaveNetwork { who: Who }
+    JoinNetwork { who: Who }
+    /// Picks "Retry Handoff".
+    Retry { who: Who }
+    KeyboardSleeps
+    Click
+    SwitchOffAndOn
+    Wait { ms: u64 }
+}
+
+/// One thing that goes wrong: the nth message is lost, or the nth Bluetooth call fails.
+@derive(Copy, Eq, Show) pub enum Fault { None, LoseMessage { nth: u64 }, FailRadio { nth: u64 } }
+
+/// Where one can type.
+@derive(Copy, Eq, Show) pub enum Typing { On { who: Who }, ClickAway { who: Who }, Nowhere }
+
+// How the hardware behaves, in milliseconds. Not measured: this is what AutoPair's README and its waits assume.
+const HOP: u64 = 50
+const ANSWERS: u64 = 250
+const CALLS: u64 = 1280
+const PAIRS: u64 = 1500
+const PAIR_CALLS: u64 = 5120
+const GOES_QUIET: u64 = 20_000
+const RELEASE_GIVES_UP: u64 = 8000
+const QUERY_GIVES_UP: u64 = 3000
+const MACOS_WAITS: u64 = 30_000
+const REFUSED: i32 = 5
+const NO_ANSWER: i32 = 4
+const KEYBOARD: str = "keyboard"
+
+priv struct Side {
+    mac: autopair.Mac
+    trigger: bool = false
+    since: u64 = 0
+    power: Option<bool>
+    asleep: bool = false
+    online: bool = true
+    paired: bool = false
+    closing: Option<u64> = .None
+    /// A trusted Mac wants the devices, as far as this one was told: it said so, or it asked for them.
+    wanted: bool = false
+    asked: Option<u32> = .None
+    refused: bool = false
+    pairing: Option<u32> = .None
+    /// What came while it slept.
+    missed: Vec<autopair.Event> = []
+}
+@derive(Copy) priv struct Keyboard { knows: Option<Who>, at: Option<Who>, awake: bool = true, quiet_at: Option<u64> = .None }
+
+@derive(Copy) priv enum Ask { Release { op: u32 }, Wants { query: u32 } }
+priv struct Question { id: u32, from: Who, ask: Ask, devices: Vec<str> }
+
+priv enum Soon {
+    Tell { who: Who, event: autopair.Event }
+    Arrives { question: u32 }
+    Answers { question: u32, yes: bool }
+    GivesUp { question: u32 }
+    Joins { who: Who }
+    OpenEnds { who: Who, call: u32, result: i32 }
+    PairLinks { who: Who, call: u32 }
+    PairEnds { who: Who, call: u32 }
+    PairFails { who: Who, call: u32 }
+    GoesQuiet { at: u64 }
+    News { who: Who }
+    SleepsAnyway { who: Who, since: u64 }
+}
+priv struct Due { at: u64, nth: u64, what: Soon }
+
+pub struct World {
+    pub now: u64 = 0
+    pub facts: Vec<Fact> = []
+    /// Did the fault happen?
+    pub failed: bool = false
+    /// Every line of the story, when somebody wants to read it.
+    pub story: Vec<str> = []
+    priv loud: bool
+    priv fault: Fault
+    priv started: bool = false
+    priv messages: u64 = 0
+    priv radio: u64 = 0
+    priv sides: Vec<Side>
+    priv keyboard: Keyboard
+    priv due: Vec<Due> = []
+    priv questions: Vec<Question> = []
+    priv ids: u32 = 0
+}
+
+/// Both Macs are awake and trust each other. Desk is at its trigger and has the keyboard; Laptop isn't.
+pub fn World.new(kind: autopair.TriggerKind, fault: Fault, loud: bool) -> World {
+    let w = World {
+        loud, fault
+        sides: [
+            Side { mac: autopair.Mac.new(kind, [KEYBOARD]), power: .Some(true), trigger: true, paired: true }
+            Side { mac: autopair.Mac.new(kind, [KEYBOARD]), power: .Some(false) }
+        ]
+        keyboard: Keyboard { knows: .Some(.Desk), at: .Some(.Desk) }
+    }
+    for who in BOTH { w.tell(who, .Started) }
+    w.run(10_000)
+    w.started = true
+    w
+}
+
+// ── What one can see ────────────────────────────────────────────────────────
+
+pub fn World.has(w: World, who: Who) -> bool { w.keyboard.at == .Some(who) }
+pub fn World.should_have(w: World, who: Who) -> bool { let s = w.sides[who.at()]; s.trigger && !s.asleep }
+/// Would the keyboard answer a Mac that calls it?
+pub fn World.reachable(w: World) -> bool { w.keyboard.awake }
+pub fn World.typing(w: World) -> Typing {
+    if w.keyboard.at is .Some(who) { return .On { who } }
+    if w.keyboard.knows is .Some(who) && w.sides[who.at()].paired { return .ClickAway { who } }
+    .Nowhere
+}
+/// Which Macs show "Can't reach …" in the menu bar.
+pub fn World.ask_for_help(w: World) -> Vec<Who> {
+    [who for who in BOTH if !w.sides[who.at()].asleep && w.sides[who.at()].mac.unreachable && w.sides[who.at()].mac.phase != .Owned]
+}
+
+// ── Time ────────────────────────────────────────────────────────────────────
+
+priv fn World.say(mut w: World, line: str) { if w.loud { w.story.push("${w.now} ms  $line") } }
+priv fn World.after(mut w: World, wait: u64, move what: Soon) {
+    w.ids += 1
+    w.due.push(Due { at: w.now + wait, nth: w.ids.to_u64(), what })
+}
+
+/// Lets time pass.
+pub fn World.run(mut w: World, wait: u64) {
+    let until = w.now + wait
+    let turns: u64 = 0
+    loop {
+        turns += 1
+        assert turns < 100_000
+        let first: Option<u64> = .None
+        for i in 0u64..w.due.len() {
+            let d = w.due[i]
+            if first is .Some(f) && (w.due[f].at, w.due[f].nth) <= (d.at, d.nth) { continue }
+            first = .Some(i)
+        }
+        let next: Option<(u64, Who)> = .None
+        for who in BOTH {
+            if w.sides[who.at()].asleep { continue }
+            let .Some(at) = w.sides[who.at()].mac.next() else { continue }
+            if next is .Some(n) && n.0 <= at { continue }
+            next = .Some((at, who))
+        }
+        // What was on its way comes before a Mac looks at its clock.
+        if first is .Some(i) && w.due[i].at <= until && (if next is .Some(n) { w.due[i].at <= n.0 } else { true }) {
+            let d = w.due.remove(i) ?? return
+            w.now = std.num.max(w.now, d.at)
+            w.happen(move d.what)
+        } else if next is .Some(n) && n.0 <= until {
+            w.now = std.num.max(w.now, n.0)
+            w.tell(n.1, .Tick)
+        } else { break }
+    }
+    w.now = until
+}
+
+/// Something happens at a Mac: `core` decides, and the world does what it says.
+priv fn World.tell(mut w: World, who: Who, move event: autopair.Event) {
+    let i = who.at()
+    if w.sides[i].asleep {
+        if !(event is .Tick) { w.sides[i].missed.push(move event) }
+        return
+    }
+    let see = autopair.Sight {
+        trigger: w.sides[i].trigger
+        external_power: w.sides[i].power
+        links: [autopair.Link { address: KEYBOARD, paired: w.sides[i].paired, connected: w.has(who) }]
+    }
+    let now = w.now
+    let effects = w.sides[i].mac.step(now, see, event)
+    for e in move effects { w.perform(who, move e) }
+}
+
+priv fn World.perform(mut w: World, who: Who, move effect: autopair.Effect) {
+    let i = who.at()
+    w.say("$who: $effect")
+    match move effect {
+        .Note { .. } => {}
+        .AskPeersToRelease { op, devices } => {
+            w.sides[i].wanted = false
+            w.sides[i].asked = .None
+            w.ask(who, .Release { op }, devices, RELEASE_GIVES_UP)
+        }
+        .AskWhoWantsThem { query } => w.ask(who, .Wants { query }, [], QUERY_GIVES_UP)
+        .AnswerPeer { ask, released } => {
+            if !released && w.sides[i].asked == .Some(ask) { w.sides[i].asked = .None }
+            w.facts.push(.Answered { who, released, still_paired: w.sides[i].paired, has_it: w.has(who) })
+            w.answer(ask, released)
+        }
+        .Open { call, .. } => w.open(who, call)
+        .Pair { call, .. } => w.pair(who, call)
+        .StopPairing { .. } => w.sides[i].pairing = .None
+        .Forget { .. } => w.forget(who)
+        .AllowSleep => w.sleep(who)
+    }
+}
+
+priv fn World.happen(mut w: World, move what: Soon) {
+    match move what {
+        .Tell { who, event } => w.tell(who, move event)
+        .Arrives { question } => w.arrive(question)
+        .Answers { question, yes } => if w.questions.find({ q => q.id == question }) is .Some(q) && w.connected(q.from) { w.finish(question, yes) }
+        .GivesUp { question } => w.finish(question, false)
+        .Joins { who } => if w.can_join(who) { w.join(who) }
+        .OpenEnds { who, call, result } => {
+            if result == REFUSED { w.sides[who.at()].refused = true }
+            w.tell(who, .Opened { call, result })
+        }
+        .PairLinks { who, call } => if w.still_pairing(who, call) { w.tell(who, .PairLinked { call }) }
+        .PairEnds { who, call } => if w.still_pairing(who, call) {
+            w.sides[who.at()].pairing = .None
+            w.sides[who.at()].paired = true
+            w.keyboard.knows = .Some(who)
+            w.keyboard.quiet_at = .None
+            w.join(who)
+            w.tell(who, .PairEnded { call, result: autopair.SUCCESS })
+        } else { w.after(PAIR_CALLS - PAIRS * 2, .PairFails { who, call }) }
+        .PairFails { who, call } => if w.sides[who.at()].pairing == .Some(call) {
+            w.sides[who.at()].pairing = .None
+            w.tell(who, .PairEnded { call, result: NO_ANSWER })
+        }
+        .GoesQuiet { at } => if w.keyboard.quiet_at == .Some(at) { w.keyboard.awake = false; w.say("the keyboard, paired with nobody, goes quiet") }
+        .News { who } => if w.sides[who.at()].online { w.tell(who, .PeersMoved) }
+        .SleepsAnyway { who, since } => if w.sides[who.at()].closing == .Some(since) { w.sleep(who) }
+    }
+}
+
+// ── The network ─────────────────────────────────────────────────────────────
+
+priv fn World.connected(w: World, from: Who) -> bool {
+    let (a, b) = (from.at(), from.other().at())
+    w.sides[a].online && w.sides[b].online && !w.sides[a].asleep && !w.sides[b].asleep
+}
+priv fn World.lost(mut w: World) -> bool {
+    if !w.started { return false }
+    w.messages += 1
+    let lost = w.fault == .LoseMessage { nth: w.messages }
+    if lost { w.failed = true; w.say("× a message is lost") }
+    lost
+}
+priv fn no(ask: Ask) -> autopair.Event {
+    match ask { .Release { op } => .PeersReleased { op, all: false }, .Wants { query } => .PeersWant { query, yes: false } }
+}
+priv fn World.ask(mut w: World, from: Who, ask: Ask, move devices: Vec<str>, gives_up: u64) {
+    // Bonjour already knows that nobody is there.
+    if !w.connected(from) { w.after(HOP, .Tell { who: from, event: no(ask) }); return }
+    w.ids += 1
+    let question = w.ids
+    w.questions.push(Question { id: question, from, ask, devices })
+    w.after(gives_up, .GivesUp { question })
+    if !w.lost() { w.after(HOP, .Arrives { question }) }
+}
+priv fn World.arrive(mut w: World, question: u32) {
+    let at = w.questions.find_index({ q => q.id == question }) ?? return
+    let (from, ask, devices) = (w.questions[at].from, w.questions[at].ask, w.questions[at].devices.clone())
+    if !w.connected(from) { return }
+    let to = from.other()
+    match ask {
+        .Release { .. } => {
+            w.sides[to.at()].asked = .Some(question)
+            w.tell(to, .PeerAsks { ask: question, devices })
+        }
+        .Wants { .. } => {
+            w.tell(to, .Tick)
+            let see = autopair.Sight { trigger: w.sides[to.at()].trigger, external_power: .None, links: [] }
+            w.answer(question, w.sides[to.at()].mac.active(see))
+        }
+    }
+}
+priv fn World.answer(mut w: World, question: u32, yes: bool) { if !w.lost() { w.after(HOP, .Answers { question, yes }) } }
+priv fn World.finish(mut w: World, question: u32, yes: bool) {
+    let at = w.questions.find_index({ q => q.id == question }) ?? return
+    let q = w.questions.remove(at) ?? return
+    match q.ask {
+        .Release { op } => w.tell(q.from, .PeersReleased { op, all: yes })
+        .Wants { query } => {
+            if yes { w.sides[q.from.at()].wanted = true }
+            w.tell(q.from, .PeersWant { query, yes })
+        }
+    }
+}
+
+// ── Bluetooth ───────────────────────────────────────────────────────────────
+
+priv fn World.radio_fails(mut w: World, what: str) -> bool {
+    if !w.started { return false }
+    w.radio += 1
+    let fails = w.fault == .FailRadio { nth: w.radio }
+    if fails { w.failed = true; w.say("× $what fails") }
+    fails
+}
+priv fn World.can_join(w: World, who: Who) -> bool {
+    let s = w.sides[who.at()]
+    !s.asleep && s.paired && w.keyboard.awake && w.keyboard.at.is_none() && w.keyboard.knows == .Some(who)
+}
+priv fn World.still_pairing(w: World, who: Who, call: u32) -> bool {
+    let s = w.sides[who.at()]
+    s.pairing == .Some(call) && !s.asleep && w.keyboard.awake && w.keyboard.at.is_none()
+}
+priv fn World.join(mut w: World, who: Who) {
+    w.keyboard.at = .Some(who)
+    w.say("the keyboard is connected to $who")
+    w.tell(who, .LinksMoved)
+}
+priv fn World.part(mut w: World) {
+    let .Some(who) = w.keyboard.at else { return }
+    w.keyboard.at = .None
+    w.tell(who, .LinksMoved)
+}
+priv fn World.open(mut w: World, who: Who, call: u32) {
+    let elsewhere = w.keyboard.at is .Some(at) && at != who
+    if w.radio_fails("connecting") || !w.keyboard.awake || elsewhere { w.after(CALLS, .OpenEnds { who, call, result: autopair.TIMEOUT }); return }
+    if w.keyboard.knows != .Some(who) { w.after(ANSWERS, .OpenEnds { who, call, result: REFUSED }); return }
+    w.after(ANSWERS, .Joins { who })
+    w.after(ANSWERS, .OpenEnds { who, call, result: autopair.SUCCESS })
+}
+priv fn World.pair(mut w: World, who: Who, call: u32) {
+    w.sides[who.at()].pairing = .Some(call)
+    if w.radio_fails("pairing") || !w.still_pairing(who, call) { w.after(PAIR_CALLS, .PairFails { who, call }); return }
+    w.after(PAIRS, .PairLinks { who, call })
+    w.after(PAIRS * 2, .PairEnds { who, call })
+}
+priv fn World.forget(mut w: World, who: Who) {
+    if w.radio_fails("removing the pairing") { return }
+    let i = who.at()
+    let s = w.sides[i]
+    let place: Place = if s.closing.is_some() { .OnItsWayToSleep } else if s.trigger && w.now - s.since > 1000 { .AtItsTrigger } else { .Away }
+    let replaces = s.refused || s.mac.phase == .Acquiring
+    let wanted = s.wanted || s.asked.is_some()
+    w.facts.push(if replaces { .Replaced { who, refused: s.refused } } else { .LetGo { who, wanted, place } })
+    w.sides[i].refused = false
+    w.sides[i].paired = false
+    if w.has(who) { w.part() }
+    if w.keyboard.knows == .Some(who) {
+        w.keyboard.knows = .None
+        let at = w.now + GOES_QUIET
+        w.keyboard.quiet_at = .Some(at)
+        w.after(GOES_QUIET, .GoesQuiet { at })
+    }
+}
+
+// ── What people do ──────────────────────────────────────────────────────────
+
+pub fn World.step(mut w: World, step: Step) {
+    w.say("── $step")
+    match step {
+        .Dock { who } => w.dock(who, true)
+        .Undock { who } => w.dock(who, false)
+        .Flap { who } => if w.sides[who.at()].trigger { w.dock(who, false); w.run(200); w.dock(who, true) }
+        .Close { who } => w.close(who)
+        .CloseOnBattery { who } => if !w.sides[who.at()].asleep && w.sides[who.at()].closing.is_none() { w.sides[who.at()].power = .Some(false); w.close(who) }
+        .Open { who } => w.wake(who)
+        .LeaveNetwork { who } => if w.sides[who.at()].online { w.sides[who.at()].online = false; w.news(who.other()); w.tell(who, .PeersMoved) }
+        .JoinNetwork { who } => if !w.sides[who.at()].online { w.sides[who.at()].online = true; w.news(who.other()); w.news(who) }
+        .Retry { who } => w.tell(who, .Retry)
+        .KeyboardSleeps => if w.keyboard.awake { w.keyboard.awake = false; w.part() }
+        // A click wakes a keyboard that some Mac is paired with. Only its switch wakes one that nobody is.
+        .Click => if w.keyboard.at.is_none() && w.keyboard.knows.is_some() { w.wake_keyboard() }
+        .SwitchOffAndOn => { w.part(); w.wake_keyboard() }
+        .Wait { ms } => w.run(ms)
+    }
+}
+priv fn World.news(mut w: World, who: Who) { w.after(HOP, .News { who }) }
+priv fn World.dock(mut w: World, who: Who, there: bool) {
+    let i = who.at()
+    if w.sides[i].trigger == there { return }
+    w.sides[i].trigger = there
+    w.sides[i].since = w.now
+    w.sides[i].power = .Some(there)
+    w.tell(who, .TriggerMoved)
+}
+priv fn World.close(mut w: World, who: Who) {
+    let i = who.at()
+    if w.sides[i].asleep || w.sides[i].closing.is_some() { return }
+    let since = w.now
+    w.sides[i].closing = .Some(since)
+    w.tell(who, .WillSleep)
+    w.after(MACOS_WAITS, .SleepsAnyway { who, since })
+}
+priv fn World.sleep(mut w: World, who: Who) {
+    let i = who.at()
+    let .Some(since) = w.sides[i].closing else { return }
+    w.facts.push(.Slept { who, waited: w.now - since })
+    w.say("$who sleeps")
+    w.sides[i].closing = .None
+    w.sides[i].asleep = true
+    w.sides[i].pairing = .None
+    if w.has(who) { w.keyboard.at = .None; w.keyboard.awake = false }
+    w.news(who.other())
+}
+priv fn World.wake(mut w: World, who: Who) {
+    let i = who.at()
+    if !w.sides[i].asleep { return }
+    w.sides[i].asleep = false
+    w.sides[i].power = .Some(w.sides[i].trigger)
+    let missed = std.mem.take(mut w.sides[i].missed)
+    for event in move missed { w.tell(who, move event) }
+    w.tell(who, .Woke)
+    w.news(who)
+    w.news(who.other())
+}
+priv fn World.wake_keyboard(mut w: World) {
+    w.keyboard.awake = true
+    w.keyboard.quiet_at = .None
+    if w.keyboard.knows is .Some(who) { w.after(ANSWERS, .Joins { who }) }
+}

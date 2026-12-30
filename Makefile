@@ -1,9 +1,16 @@
-.PHONY: run build
+.PHONY: run pretend build test
 
+# Real Bluetooth. Quit the installed AutoPair first.
 run: build
-	pkill -x AutoPair 2>/dev/null || true
-	codesign --force --options runtime --entitlements AutoPair.entitlements --sign - AutoPair.app
-	open AutoPair.app
+	pkill -x "AutoPair Dev" 2>/dev/null || true
+	open "blood/build/AutoPair Dev.app"
+
+# Made-up displays, docks and devices.
+pretend: build
+	open -n "blood/build/AutoPair Dev.app" --args --pretend
 
 build:
-	bash build-app.sh debug
+	blood/build.sh app
+
+test:
+	blood/build.sh test

@@ -1,0 +1,176 @@
+/// What trusted Macs say to each other, in the Swift app's own words: JSON, signed with HMAC-SHA256 under a secret both Macs keep.
+/// Pairing turns a six-digit code that somebody reads off one screen into that secret. Random bytes and the time come from outside.
+namespace autopair
+
+pub const CODE_LASTS: i64 = 300
+pub const CODE_TRIES: u32 = 5
+pub const MESSAGE_LASTS: i64 = 60
+pub const NONCES_LAST: i64 = 120
+pub const LONGEST: u64 = 65536
+
+@derive(Eq, Show, std.Json) pub struct Computer { pub id: str, pub name: str }
+@derive(Eq, std.Json) pub struct Trusted { pub id: str, pub name: str, pub secret: Vec<u8> }
+
+@derive(Eq, std.Json) pub struct Message {
+    pub action: str
+    pub senderID: str
+    pub senderName: str
+    @std.Json(omit_empty) pub addresses: Option<Vec<str>>
+    @std.Json(omit_empty) pub nonce: Option<str>
+    @std.Json(omit_empty) pub timestamp: Option<i64>
+    @std.Json(omit_empty) pub authentication: Option<str>
+    @std.Json(omit_empty) pub encryptedSecret: Option<str>
+    @std.Json(omit_empty) pub diagnosticData: Option<str>
+    @std.Json(omit_empty) pub error: Option<str>
+}
+
+@derive(Copy, Eq, Show) pub enum PairError { Unavailable, InvalidCode, ExpiredCode, ConnectionFailed }
+pub fn PairError.text(e: PairError) -> str {
+    match e {
+        .Unavailable => "That Mac is no longer available. Keep AutoPair open on both Macs and try again."
+        .InvalidCode => "The pairing code didn't match. Show a new code on the other Mac and try again."
+        .ExpiredCode => "The pairing code expired. Show a new code on the other Mac and try again."
+        .ConnectionFailed => "AutoPair couldn't finish pairing. Check that both Macs are on the same network."
+    }
+}
+
+priv struct Code { digits: str, expires: i64, tries: u32 }
+priv struct Seen { nonce: str, at: i64 }
+pub struct Trust { pub me: Computer, pub trusted: Vec<Trusted>, priv code: Option<Code>, priv seen: Vec<Seen> }
+
+pub fn Trust.new(move me: Computer, move trusted: Vec<Trusted>) -> Trust { Trust { me, trusted, code: .None, seen: [] } }
+pub fn Trust.find(t: Trust, id: str) -> Option<Trusted> {
+    for c in t.trusted { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+pub fn Trust.forget(mut t: Trust, id: str) { t.trusted.retain({ c => c.id != id }) }
+priv fn Trust.keep(mut t: Trust, move c: Trusted) {
+    t.forget(c.id)
+    t.trusted.push(move c)
+}
+
+pub fn b64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+priv fn unb64(s: str) -> Option<Vec<u8>> { try { .Some(std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard)?) } catch { std.Malformed { .. } => .None } }
+
+// ── Signed messages ─────────────────────────────────────────────────────────
+
+priv fn signed_text(action: str, sender: str, at: i64, nonce: str, devices: Vec<str>) -> str {
+    let names = [std.text.upper(d) for d in devices]
+    names.sort()
+    let list = std.text.join(names, ",")
+    "$action|$sender|$at|$nonce|$list"
+}
+
+/// A message to, or an answer for, a Mac we trust.
+pub fn Trust.say(t: Trust, action: str, to: Trusted, devices: Vec<str>, now: i64, nonce: [u8]) -> Message {
+    let n = b64(nonce)
+    let tag = std.crypto.hmac_sha256(to.secret, std.bytes.of_str(signed_text(action, t.me.id, now, n, devices)))
+    Message {
+        action: action.clone(), senderID: t.me.id.clone(), senderName: t.me.name.clone()
+        addresses: .Some(devices.clone()), nonce: .Some(n), timestamp: .Some(now), authentication: .Some(b64(tag))
+        encryptedSecret: .None, diagnosticData: .None, error: .None
+    }
+}
+
+/// Is it really `action`, from a Mac we trust, fresh, and heard for the first time?
+pub fn Trust.believes(mut t: Trust, m: Message, action: str, now: i64) -> bool {
+    let .Some(from) = t.find(m.senderID) else { return false }
+    let .Some(devices) = m.addresses else { return false }
+    let .Some(nonce) = m.nonce else { return false }
+    let .Some(at) = m.timestamp else { return false }
+    let .Some(tag) = unb64(m.authentication ?? "") else { return false }
+    if m.action != action || at < now - MESSAGE_LASTS || at > now + MESSAGE_LASTS { return false }
+    for s in t.seen { if s.nonce == nonce { return false } }
+    if !std.crypto.hmac_sha256_verify(from.secret, std.bytes.of_str(signed_text(action, from.id, at, nonce, devices)), tag) { return false }
+    t.seen.retain({ s => now - s.at < NONCES_LAST })
+    t.seen.push(Seen { nonce: nonce.clone(), at: now })
+    true
+}
+
+// ── Pairing two Macs ────────────────────────────────────────────────────────
+
+/// Six digits to read off this screen and type on the other Mac.
+pub fn Trust.show_code(mut t: Trust, random: u64, now: i64) -> str {
+    let digits = std.text.show(random % 1000000)
+    while digits.len() < 6 { digits = "0$digits" }
+    t.code = .Some(Code { digits: digits.clone(), expires: now + CODE_LASTS, tries: CODE_TRIES })
+    digits
+}
+pub fn Trust.hide_code(mut t: Trust) { t.code = .None }
+
+priv fn proof_key(code: str) -> [u8; 32] { std.crypto.sha256(std.bytes.of_str(code)) }
+priv fn secret_key(code: str, nonce: str) -> [u8; 32] { std.crypto.sha256(std.bytes.of_str("AutoPair|$code|$nonce")) }
+
+/// Shows that we know the code, without saying it.
+pub fn Trust.ask_to_pair(t: Trust, code: str, nonce: [u8]) -> Message {
+    let n = b64(nonce)
+    let tag = std.crypto.hmac_sha256(proof_key(code), std.bytes.of_str("${t.me.id}|$n"))
+    Message { action: "pair", authentication: .Some(b64(tag)), ..t.unsigned(.Some(n)) }
+}
+priv fn Trust.unsigned(t: Trust, move nonce: Option<str>) -> Message {
+    Message {
+        action: "paired", senderID: t.me.id.clone(), senderName: t.me.name.clone(), addresses: .None, nonce, timestamp: .None
+        authentication: .None, encryptedSecret: .None, diagnosticData: .None, error: .None
+    }
+}
+
+/// Another Mac typed a code. If it's ours, we trust it from now on and send it the secret, sealed with the code.
+pub fn Trust.answer_pairing(mut t: Trust, m: Message, now: i64, secret: [u8], iv: [u8]) -> Message {
+    let usable = if t.code is .Some(c) { c.expires > now && c.tries > 0 } else { false }
+    if !usable {
+        t.code = .None
+        return Message { error: .Some("expired"), ..t.unsigned(.None) }
+    }
+    let digits = ""
+    if t.code is .Some(c) {
+        digits = c.digits.clone()
+        t.code = .Some(Code { digits: c.digits.clone(), expires: c.expires, tries: c.tries - 1 })
+    }
+    let nonce = (m.nonce ?? "").clone()
+    let tag = unb64(m.authentication ?? "") ?? []
+    let right = m.nonce.is_some() && std.crypto.hmac_sha256_verify(proof_key(digits), std.bytes.of_str("${m.senderID}|$nonce"), tag)
+    if !right { return Message { error: .Some("invalid"), ..t.unsigned(.None) } }
+    let sealed = std.bytes.Bytes.new()
+    sealed.push_bytes(iv)
+    let part = std.bytes.Bytes.new()
+    try { std.crypto.aes_gcm_seal(secret_key(digits, nonce), iv, std.bytes.of_str(""), secret, mut part)? }
+    catch { std.crypto.AeadError.BadTag | std.crypto.AeadError.InvalidKeyLength | std.crypto.AeadError.InvalidNonceLength | std.crypto.AeadError.InputTooLong => return Message { error: .Some("invalid"), ..t.unsigned(.None) } }
+    sealed.push_bytes(part.view_of())
+    t.code = .None
+    t.keep(Trusted { id: m.senderID.clone(), name: m.senderName.clone(), secret: secret.to_vec() })
+    Message { encryptedSecret: .Some(b64(sealed.view_of())), ..t.unsigned(.Some(nonce)) }
+}
+
+/// The other Mac's answer to `ask_to_pair`.
+pub fn Trust.paired(mut t: Trust, m: Message, with: str, code: str, nonce: [u8]) -> Result<Computer, PairError> {
+    if m.error == .Some("expired") { return .Err(.ExpiredCode) }
+    if m.action != "paired" || m.senderID != with { return .Err(.InvalidCode) }
+    let .Some(sealed) = unb64(m.encryptedSecret ?? "") else { return .Err(.InvalidCode) }
+    if sealed.len() < 28 { return .Err(.InvalidCode) }
+    let secret = std.bytes.Bytes.new()
+    try { std.crypto.aes_gcm_open(secret_key(code, b64(nonce)), sealed[0..12], std.bytes.of_str(""), sealed[12..], mut secret)? }
+    catch { _ => return .Err(.InvalidCode) }
+    t.keep(Trusted { id: m.senderID.clone(), name: m.senderName.clone(), secret: std.bytes.Bytes.into_vec(move secret) })
+    .Ok(Computer { id: m.senderID.clone(), name: m.senderName.clone() })
+}
+
+// ── On the wire: four bytes of length, then the JSON ────────────────────────
+
+pub fn Message.frame(m: Message) -> Option<Vec<u8>> {
+    let json = std.json.encode(m)
+    if json.len() > LONGEST { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(json.len().to_u32())
+    out.push_str(json)
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+/// How long the message after these four bytes is.
+pub fn frame_length(head: [u8]) -> Option<u64> {
+    if head.len() != 4 { return .None }
+    let n = (head[0].to_u64() << 24) | (head[1].to_u64() << 16) | (head[2].to_u64() << 8) | head[3].to_u64()
+    if n == 0 || n > LONGEST { .None } else { .Some(n) }
+}
+pub fn Message.read(json: [u8]) -> Option<Message> {
+    let text = try { std.text.from_utf8_slice(json)? } catch { std.Malformed { .. } => return .None }
+    try { .Some(std.json.decode<Message>(text)?) } catch { std.json.Bad { .. } => .None }
+}

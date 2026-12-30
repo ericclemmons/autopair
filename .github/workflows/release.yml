@@ -10,9 +10,14 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/blood
+
+      # Nothing gets signed that the scenes don't agree with.
+      - run: blood/build.sh test
 
       - name: Import signing certificate
         env:
@@ -36,7 +41,9 @@ jobs:
       - name: Build release
         env:
           CODESIGN_IDENTITY: "Developer ID Application"
-        run: bash build-app.sh release
+        run: |
+          blood/build.sh release
+          mv blood/build/AutoPair.app .
 
       - name: Notarize app
         env:
@@ -97,6 +104,9 @@ jobs:
             name \"AutoPair\"
             desc \"Hand off Bluetooth devices using display or connected-hardware triggers\"
             homepage \"https://github.com/ericclemmons/autopair\"
+
+            depends_on arch: :arm64
+            depends_on macos: :sequoia
 
             app \"AutoPair.app\"
 

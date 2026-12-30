@@ -1,0 +1,16 @@
+name: Install Blood
+description: Downloads the Blood toolchain that blood/workspace.blood pins, and checks it.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        VERSION=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' blood/workspace.blood)
+        FILE="blood-$VERSION-macos-arm64.tar.gz"
+        mkdir -p "$RUNNER_TEMP/blood" "$HOME/.blood/toolchains/v$VERSION"
+        gh release download "v$VERSION" -R anomalyco/blood -D "$RUNNER_TEMP/blood" -p "$FILE" -p SHA256SUMS.txt
+        (cd "$RUNNER_TEMP/blood" && grep "$FILE" SHA256SUMS.txt | shasum -a 256 -c)
+        tar -xzf "$RUNNER_TEMP/blood/$FILE" -C "$HOME/.blood/toolchains/v$VERSION"

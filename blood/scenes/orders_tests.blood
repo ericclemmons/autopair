@@ -1,0 +1,42 @@
+/// Everything that can happen, in random orders, held to the rules. A failure comes with its shortest story and a token to replay it.
+namespace scenes
+
+const WAITS: [u64; 8] = [50, 300, 600, 1000, 2000, 4000, 9000, 25_000]
+
+priv fn any_step(mut t: std.Tape) -> Step {
+    let who = BOTH[t.pick(2)]
+    match t.pick(22) {
+        0 | 1 => .Dock(who)
+        2 | 3 => .Undock(who)
+        4 => .Flap(who)
+        5 => .Close(who)
+        6 => .CloseOnBattery(who)
+        7 | 8 => .Open(who)
+        9 => .LeaveNetwork(who)
+        10 => .JoinNetwork(who)
+        11 => .KeyboardSleeps
+        12 => .Click
+        13 => .SwitchOffAndOn
+        14 => .Retry(who)
+        _ => .Wait(WAITS[t.pick(8)])
+    }
+}
+priv fn any_fault(mut t: std.Tape) -> Fault {
+    match t.pick(5) { 3 => .LoseMessage { nth: 1 + t.pick(12) }, 4 => .FailRadio { nth: 1 + t.pick(6) }, _ => .None }
+}
+/// Ends with both Macs open, on the network, and a keyboard that was just switched off and on: from there nothing is in the way any more.
+priv fn any_order(mut t: std.Tape, mut reach: verify.ReachTracker) -> verify.Check {
+    let kind: autopair.TriggerKind = if t.pick(2) == 0 { .ExternalDisplay } else { .ConnectedHardware }
+    let w = World.new(kind, any_fault(mut t), false)
+    for _ in 0u64..2 + t.pick(12) { w.step(any_step(mut t)) }
+    for s in [Step.Wait(40_000), .Open(.Desk), .Open(.Laptop), .JoinNetwork(.Desk), .JoinNetwork(.Laptop), .Wait(5000), .SwitchOffAndOn, .Wait(150_000)] { w.step(s) }
+    for f in w.facts { for (rule, holds) in always(f) { let _ = reach.always(rule, holds) } }
+    for (rule, holds) in in_the_end(w) { let _ = reach.always(rule, holds) }
+    for (rule, holds) in sometimes(w) { let _ = reach.sometimes(rule, holds) }
+    .Pass
+}
+
+test "every order keeps the rules" (seed: u64) {
+    let proof = verify.simulate("orders", .{ seed: seed + 1, trials: 1000, max_steps: 64 }) { mut t, mut reach => any_order(mut t, mut reach) }
+    proof.assert_ok()
+}

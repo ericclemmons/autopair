@@ -1,0 +1,38 @@
+namespace autopair
+
+priv fn dock(product: Option<i64>, move serial: Option<str>) -> Hardware {
+    Hardware { plug: .Usb, vendor: .Some(1), product, vendor_name: "CalDigit", name: "TS4", serial }
+}
+test "a serial number says which dock it is" {
+    let picked = dock(.Some(1), .Some("ABC"))
+    assert picked.matches(dock(.Some(99), .Some("ABC")))
+    assert !picked.matches(dock(.Some(1), .Some("XYZ")))
+}
+test "without one, it's the vendor and the product, or any product of the vendor" {
+    assert dock(.Some(10), .None).matches(dock(.Some(10), .None))
+    assert !dock(.Some(10), .None).matches(dock(.Some(11), .None))
+    assert dock(.None, .None).matches(dock(.Some(11), .None))
+    assert !dock(.Some(10), .None).matches(Hardware { plug: .Thunderbolt, ..dock(.Some(10), .None) })
+}
+test "the menu offers no root hubs, and the whole vendor when a dock is several things" {
+    let hub = Hardware { name: "TS4 USB Hub", ..dock(.Some(11), .None) }
+    let root = Hardware { name: "USB 3.1 Root Hub", vendor_name: "Apple", ..dock(.Some(12), .None) }
+    let names = [h.title() for h in choices([dock(.Some(10), .None), hub, root, dock(.Some(10), .None)])]
+    assert names == ["CalDigit connected hardware", "CalDigit — TS4", "CalDigit — TS4 USB Hub"]
+}
+test "last seen in words" {
+    assert last_seen(.None, true, 100) == "Now"
+    assert last_seen(.None, false, 100) == "Unknown"
+    assert last_seen(.Some(100), false, 159) == "Just now"
+    assert last_seen(.Some(0), false, 300) == "5m ago"
+    assert last_seen(.Some(0), false, 7200) == "2h ago"
+    assert last_seen(.Some(0), false, 86400) == "1 day ago"
+    assert last_seen(.Some(0), false, 86400 * 14) == "2 weeks ago"
+    assert last_seen(.Some(0), false, 86400 * 400) == "1 year ago"
+}
+test "device symbols" {
+    assert symbol("Magic Trackpad", 5, 0x20) == "hand.point.up.left.fill"
+    assert symbol("Magic Mouse", 5, 0x20) == "computermouse.fill"
+    assert symbol("Magic Keyboard", 5, 0x10) == "keyboard.fill"
+    assert symbol("AirPods Pro", 4, 0) == "airpodspro"
+}

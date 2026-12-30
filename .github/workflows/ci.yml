@@ -1,0 +1,25 @@
+name: CI
+
+# Tests and builds what a release would build, on the same runner, without signing or publishing anything.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  blood:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/blood
+      - run: blood/build.sh test
+      - run: blood/build.sh release
+
+  # AutoPair 1. Its sources stay until AutoPair 2 has proven itself; nothing gets released from them.
+  swift:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift test

@@ -1,0 +1,2 @@
+/// Every decision AutoPair makes, without a clock, a radio or a network.
+Package { name: "autopair", version: "0.1.0", caps: [], test_caps: [.Random] }

@@ -1,0 +1,8 @@
+/// What AutoPair must do, played on the real `core`: two Macs, a keyboard and a network, all in memory.
+Package {
+    name: "scenes"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "autopair" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -1,0 +1,28 @@
+namespace autopair
+
+/// As the Swift app writes them.
+priv fn v1() -> V1 {
+    V1 {
+        id: "00000000-0000-0000-0000-000000000001", trigger: "externalDisplay"
+        hardware: r#"{"productName":"Thunderbolt 3 Audio","transport":"usb","productID":25907,"vendorName":"CalDigit, Inc.","vendorID":8584}"#
+        devices: ["aa-bb-cc-dd-ee-02", "aa-bb-cc-dd-ee-01"]
+        about: r#"{"aa-bb-cc-dd-ee-01":{"name":"Somebody’s Magic Trackpad","majorClass":5,"minorClass":37,"lastSeenAt":820297785.746677,"address":"aa-bb-cc-dd-ee-01"}}"#
+        trusted: r#"[{"secret":"AAECAwQFBgcICQoLDA0ODw==","id":"00000000-0000-0000-0000-000000000002","name":"Work"}]"#
+    }
+}
+
+test "AutoPair 1's devices, dock and trusted Macs come along" {
+    let s = v1().settings()
+    assert s.id == "00000000-0000-0000-0000-000000000001"
+    assert s.trigger == .ExternalDisplay
+    assert s.devices == [
+        Saved { address: "aa-bb-cc-dd-ee-01", name: "Somebody’s Magic Trackpad", major: 5, minor: 37, seen_at: .Some(1_798_604_985) }
+        Saved { address: "aa-bb-cc-dd-ee-02", name: "", major: 0, minor: 0, seen_at: .None }
+    ]
+    assert s.hardware == .Some(Hardware { plug: .Usb, vendor: .Some(8584), product: .Some(25907), vendor_name: "CalDigit, Inc.", name: "Thunderbolt 3 Audio", serial: .None })
+    assert s.trusted == [Trusted { id: "00000000-0000-0000-0000-000000000002", name: "Work", secret: [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] }]
+}
+test "what AutoPair 1 never saved is just empty" {
+    let s = V1 { id: "X", trigger: "", hardware: "", devices: [], about: "", trusted: "" }.settings()
+    assert s == Settings.new("X")
+}

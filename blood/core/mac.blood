@@ -1,0 +1,356 @@
+/// One Mac's decisions. Everything that happens comes in as an `Event`, with what the Mac sees at that moment;
+/// everything it wants done goes out as an `Effect`. No clock and no I/O, so the app and the scenes play this same code.
+namespace autopair
+
+// How long things take, in milliseconds.
+pub const DISPLAY_SETTLES: u64 = 350   // a display that is plugged in announces itself several times
+pub const DOCK_FLAPS: u64 = 750        // a dock that comes back within this never left
+pub const LAUNCH_WAITS: u64 = 1000
+pub const LINKS_SETTLE: u64 = 500
+pub const PEER_SETTLES: u64 = 2000     // from the other Mac's answer to our first try
+pub const RETRIES: [u64; 2] = [2000, 5000]
+pub const RECOVERS: u64 = 5000         // doubles with every failed round, up to:
+pub const RECOVERS_MOST: u64 = 15000
+pub const SLEEP_SETTLES: u64 = 500
+pub const SLEEP_LIMIT: u64 = 12000     // macOS sleeps anyway after about 30 s
+pub const JUST_ACQUIRED: u64 = 10000
+
+@derive(Copy, Eq, Show, std.Json) pub enum TriggerKind { ExternalDisplay, ConnectedHardware }
+@derive(Copy, Eq, Show, std.Json) pub enum Phase { Idle, Releasing, WaitingForPeer, Acquiring, Owned, Failed }
+
+/// A device as this Mac's Bluetooth sees it.
+@derive(Eq, Show, std.Json) pub struct Link { pub address: str, pub paired: bool, pub connected: bool }
+/// What the Mac sees right now.
+@derive(std.Json) pub struct Sight {
+    pub trigger: bool
+    pub external_power: Option<bool>
+    pub links: Vec<Link>
+}
+
+@derive(Show, std.Json) pub enum Event {
+    Started
+    TriggerPicked { kind: TriggerKind }
+    DevicesPicked { devices: Vec<str> }
+    /// The display or the dock came or went. `Sight.trigger` says what is there now.
+    TriggerMoved
+    LinksMoved
+    PeersMoved
+    PeersReleased { op: u32, all: bool }
+    PeersWant { query: u32, yes: bool }
+    /// A trusted Mac asks us to let go.
+    PeerAsks { ask: u32, devices: Vec<str> }
+    Opened { call: u32, result: i32 }
+    PairLinked { call: u32 }
+    PairEnded { call: u32, result: i32 }
+    WillSleep
+    Woke
+    Retry
+    /// Nothing happened but time. Due at `Mac.next()`.
+    Tick
+}
+
+@derive(Show, std.Json) pub enum Effect {
+    AskPeersToRelease { op: u32, devices: Vec<str> }
+    AskWhoWantsThem { query: u32 }
+    AnswerPeer { ask: u32, released: bool }
+    Open { call: u32, address: str }
+    Pair { call: u32, address: str }
+    StopPairing { call: u32 }
+    /// Removes the pairing.
+    Forget { address: str }
+    AllowSleep
+    Note { text: str }
+}
+
+@derive(Copy) priv enum What { Acquire { attempt: u64 }, Recover }
+@derive(Copy) priv struct Later { at: u64, what: What }
+@derive(Copy) priv struct Query { id: u32, op: u32, sleep: bool }
+@derive(Copy) priv struct Sleep { settles: Option<u64>, limit: u64 }
+
+pub struct Mac {
+    pub devices: Vec<str>
+    pub kind: TriggerKind
+    pub phase: Phase
+    /// A whole round of tries failed: the menu asks for a click, or off and on.
+    pub unreachable: bool
+    /// The trigger, once it settled.
+    priv shown: bool
+    priv wants: Option<bool>
+    /// Whatever belongs to an older operation is ignored when it comes back.
+    priv op: u32
+    priv failed_rounds: u64
+    priv owned_since: Option<u64>
+    priv later: Option<Later>
+    priv look: Option<u64>
+    priv claim: Option<u64>
+    priv relink: Option<u64>
+    priv sleep: Option<Sleep>
+    priv queries: Vec<Query>
+    priv ids: u32
+    priv jobs: Vec<Job>
+    priv open: Option<OpenCall>
+    priv now: u64
+    priv out: Vec<Effect>
+}
+
+pub fn Mac.new(kind: TriggerKind, move devices: Vec<str>) -> Mac {
+    Mac {
+        devices, kind, phase: .Idle, unreachable: false, shown: false, wants: .None, op: 0, failed_rounds: 0, owned_since: .None
+        later: .None, look: .None, claim: .None, relink: .None, sleep: .None, queries: [], ids: 0, jobs: [], open: .None, now: 0, out: []
+    }
+}
+
+/// The one way in.
+pub fn Mac.step(mut m: Mac, now: u64, see: Sight, event: Event) -> Vec<Effect> {
+    m.now = now
+    match event {
+        .Started => m.watch(see)
+        .TriggerPicked { kind } => {
+            m.kind = kind
+            m.watch(see)
+        }
+        .DevicesPicked { devices } => m.devices = devices.clone()
+        .TriggerMoved => m.trigger_moved(see)
+        .LinksMoved => m.relink = .Some(now + LINKS_SETTLE)
+        .PeersMoved => if m.wants == .Some(false) && m.phase == .Idle && m.devices.len() > 0 { m.ask_who_wants(false) }
+        .PeersReleased { op, all } => if op == m.op && m.phase == .WaitingForPeer {
+            m.note(if all { "the other Mac let go" } else { "no Mac confirmed letting go; trying anyway" })
+            m.later = .Some(Later { at: now + PEER_SETTLES, what: .Acquire { attempt: 0 } })
+        }
+        .PeersWant { query, yes } => m.peers_want(query, yes)
+        .PeerAsks { ask, devices } => m.peer_asks(ask, devices, see)
+        .Opened { call, result } => m.opened(call, result, see)
+        .PairLinked { call } => m.pair_linked(call)
+        .PairEnded { call, result } => m.pair_ended(call, result)
+        .WillSleep => m.sleep = .Some(Sleep { settles: .Some(now + SLEEP_SETTLES), limit: now + SLEEP_LIMIT })
+        .Woke => m.retry(see)
+        .Retry => m.retry(see)
+        .Tick => {}
+    }
+    m.due(see)
+    m.work(see)
+    std.mem.take(mut m.out)
+}
+
+/// When to come back with a `Tick`, if nothing else happens.
+pub fn Mac.next(m: Mac) -> Option<u64> {
+    let at = std.u64.MAX
+    if m.later is .Some(l) { at = std.num.min(at, l.at) }
+    for t in [m.look, m.claim, m.relink, m.work_due()] { if t is .Some(t) { at = std.num.min(at, t) } }
+    if m.sleep is .Some(s) { at = std.num.min(at, std.num.min(s.limit, s.settles ?? s.limit)) }
+    if at == std.u64.MAX { .None } else { .Some(at) }
+}
+
+/// Is this the Mac that should have the devices? Also what a trusted Mac hears when it asks.
+/// A display counts once it settled. A dock counts at once: its flapping only delays what we do about it.
+pub fn Mac.active(m: Mac, see: Sight) -> bool {
+    match m.kind { .ExternalDisplay => m.shown, .ConnectedHardware => see.trigger }
+}
+
+fn Mac.note(mut m: Mac, text: str) { m.out.push(.Note { text: text.clone() }) }
+fn Mac.id(mut m: Mac) -> u32 { m.ids += 1; m.ids }
+
+// ── The trigger ─────────────────────────────────────────────────────────────
+
+priv fn Mac.watch(mut m: Mac, see: Sight) {
+    m.look = .None
+    m.claim = .None
+    m.shown = see.trigger
+    if !see.trigger { m.should_own(false, see) }
+    else if m.kind == .ConnectedHardware { m.should_own(true, see) }
+    else { m.claim = .Some(m.now + LAUNCH_WAITS) }
+}
+
+priv fn Mac.trigger_moved(mut m: Mac, see: Sight) {
+    match m.kind {
+        .ExternalDisplay => m.look = .Some(m.now + DISPLAY_SETTLES)
+        // Back within the flap: usually nothing changed. But a wake or another Mac's question may have come in between, and then it did.
+        .ConnectedHardware => if see.trigger {
+            m.look = .None
+            m.show(true, see)
+            m.should_own(true, see)
+        } else if m.shown && m.look.is_none() { m.look = .Some(m.now + DOCK_FLAPS) }
+    }
+}
+
+priv fn Mac.show(mut m: Mac, there: bool, see: Sight) {
+    if m.shown == there { return }
+    m.shown = there
+    m.note(if there { "the trigger is there" } else { "the trigger is gone" })
+    m.should_own(there, see)
+}
+
+priv fn Mac.due(mut m: Mac, see: Sight) {
+    if past(m.look, m.now) { m.look = .None; m.show(see.trigger, see) }
+    if past(m.claim, m.now) { m.claim = .None; if m.shown { m.should_own(true, see) } }
+    if past(m.relink, m.now) { m.relink = .None; m.links_settled(see) }
+    if m.later is .Some(l) && l.at <= m.now {
+        m.later = .None
+        match l.what { .Acquire { attempt } => m.acquire(attempt), .Recover => if m.wants == .Some(true) { m.begin(true) } }
+    }
+    if m.sleep is .Some(s) {
+        if s.limit <= m.now { m.allow_sleep() }
+        else if past(s.settles, m.now) { m.sleep = .Some(Sleep { settles: .None, limit: s.limit }); m.before_sleep(see) }
+    }
+}
+priv fn past(at: Option<u64>, now: u64) -> bool { if at is .Some(t) { t <= now } else { false } }
+
+// ── Who should have the devices ─────────────────────────────────────────────
+
+priv fn Mac.should_own(mut m: Mac, active: bool, _see: Sight) {
+    if m.wants == .Some(active) { return }
+    m.wants = .Some(active)
+    m.fresh_start(!active)
+    m.begin(active)
+}
+
+/// Waking up and "Retry Handoff". The hint stays until the devices really are back.
+/// What the trigger was before is old news: the display may have come or gone while the Mac slept.
+priv fn Mac.retry(mut m: Mac, see: Sight) {
+    m.look = .None
+    m.claim = .None
+    m.shown = see.trigger
+    let active = m.active(see)
+    m.wants = .Some(active)
+    m.fresh_start(!active)
+    m.begin(active)
+}
+
+priv fn Mac.fresh_start(mut m: Mac, reachable: bool) {
+    m.failed_rounds = 0
+    if reachable { m.unreachable = false }
+}
+
+/// Drops whatever was going on.
+priv fn Mac.new_op(mut m: Mac) {
+    m.op += 1
+    m.later = .None
+    m.cancel_work()
+}
+
+priv fn Mac.begin(mut m: Mac, active: bool) {
+    m.new_op()
+    if m.devices.is_empty() { m.phase = .Idle; return }
+    if active {
+        m.phase = .WaitingForPeer
+        m.out.push(.AskPeersToRelease { op: m.op, devices: m.devices.clone() })
+    } else {
+        m.owned_since = .None
+        m.ask_who_wants(false)
+    }
+}
+
+priv fn Mac.acquire(mut m: Mac, attempt: u64) {
+    m.phase = .Acquiring
+    m.note("try ${attempt + 1} to connect")
+    let devices = m.devices.clone()
+    m.start(.Acquire { op: m.op, attempt }, move devices)
+}
+
+fn Mac.acquired(mut m: Mac, attempt: u64, ok: bool) {
+    if ok {
+        m.owned_since = .Some(m.now)
+        m.fresh_start(true)
+        m.phase = .Owned
+    } else if attempt < RETRIES.len() {
+        m.later = .Some(Later { at: m.now + RETRIES[attempt], what: .Acquire { attempt: attempt + 1 } })
+    } else {
+        m.owned_since = .None
+        m.failed_rounds += 1
+        m.unreachable = true
+        m.phase = .Failed
+        m.recover_later()
+    }
+}
+
+priv fn Mac.recover_later(mut m: Mac) {
+    if m.wants != .Some(true) { return }
+    let wait = match m.failed_rounds { 0 => RECOVERS, 1 => RECOVERS, 2 => RECOVERS * 2, _ => RECOVERS_MOST }
+    m.note("trying again in ${wait / 1000} s")
+    m.later = .Some(Later { at: m.now + wait, what: .Recover })
+}
+
+/// Bluetooth's own news: a device came back by itself, or was lost.
+priv fn Mac.links_settled(mut m: Mac, see: Sight) {
+    if m.wants != .Some(true) || m.devices.is_empty() { return }
+    let all = m.has_all(see)
+    if all && m.phase != .Owned {
+        m.new_op()
+        m.owned_since = .Some(m.now)
+        m.fresh_start(true)
+        m.phase = .Owned
+        m.note("the devices came back by themselves")
+    } else if !all && m.phase == .Owned {
+        m.op += 1
+        m.owned_since = .None
+        m.phase = .Failed
+        m.note("a device was lost while the trigger is there")
+        m.recover_later()
+    }
+}
+priv fn Mac.has_all(m: Mac, see: Sight) -> bool {
+    for d in m.devices { let l = see.link(d); if !(l.paired && l.connected) { return false } }
+    true
+}
+
+// ── Letting go ──────────────────────────────────────────────────────────────
+// A Magic keyboard that nobody has a pairing with goes quiet until it is switched off and on.
+// So a Mac lets go only when a trusted Mac wants the devices.
+
+priv fn Mac.ask_who_wants(mut m: Mac, sleep: bool) {
+    let id = m.id()
+    m.queries.push(Query { id, op: m.op, sleep })
+    m.out.push(.AskWhoWantsThem { query: id })
+}
+
+priv fn Mac.peers_want(mut m: Mac, query: u32, yes: bool) {
+    let at = m.queries.find_index({ q => q.id == query }) ?? return
+    let q = m.queries.remove(at) ?? return
+    if q.op != m.op || !yes {
+        if q.op == m.op { m.phase = .Idle; m.note("no trusted Mac wants the devices; keeping the pairing") }
+        if q.sleep { m.allow_sleep() }
+        return
+    }
+    m.note("a trusted Mac wants the devices; letting go")
+    m.phase = .Releasing
+    let devices = m.devices.clone()
+    m.start(.LetGo { op: q.op, sleep: q.sleep }, move devices)
+}
+
+priv fn Mac.peer_asks(mut m: Mac, ask: u32, devices: Vec<str>, see: Sight) {
+    let ours = [d.clone() for d in devices if m.devices.contains(d)]
+    if ours.is_empty() || m.active(see) {
+        m.note("a Mac asked for the devices; refused")
+        m.out.push(.AnswerPeer { ask, released: false })
+        return
+    }
+    m.new_op()
+    m.wants = .Some(false)
+    m.owned_since = .None
+    m.fresh_start(true)
+    m.phase = .Idle
+    m.start(.Peer { ask }, move ours)
+}
+
+// ── Sleep ───────────────────────────────────────────────────────────────────
+
+/// macOS waits for `AllowSleep`. A docked Mac with its lid closed keeps the devices; one that was carried away doesn't.
+priv fn Mac.before_sleep(mut m: Mac, see: Sight) {
+    let busy = m.phase == .WaitingForPeer || m.phase == .Acquiring
+    let recent = if m.owned_since is .Some(t) { m.now - t < JUST_ACQUIRED } else { false }
+    if m.active(see) && (see.external_power ?? (busy || recent)) {
+        m.note("going to sleep at the trigger; keeping the devices")
+        m.allow_sleep()
+        return
+    }
+    m.new_op()
+    m.owned_since = .None
+    m.fresh_start(true)
+    if m.devices.is_empty() { m.allow_sleep() } else { m.ask_who_wants(true) }
+}
+
+fn Mac.allow_sleep(mut m: Mac) {
+    if m.sleep.is_none() { return }
+    m.sleep = .None
+    m.out.push(.AllowSleep)
+}
