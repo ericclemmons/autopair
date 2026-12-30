@@ -1,22 +1,13 @@
 /// The app's state, and the one loop in it: something happens, `core` decides, the app does what it says.
 namespace app
 
-@derive(std.Json) pub struct Saved { pub address: str, pub name: str, pub major: u32, pub minor: u32, pub seen_at: Option<i64> }
-@derive(std.Json) pub struct Settings {
-    pub id: str
-    pub trigger: autopair.TriggerKind
-    pub hardware: Option<autopair.Hardware>
-    pub devices: Vec<Saved>
-    pub trusted: Vec<autopair.Trusted>
-    /// Pretend mode only: which devices this pretend Mac has a pairing with.
-    pub pretend_paired: Vec<str>
-}
-
 pub struct App {
-    /// `~/Library/Application Support/AutoPair Blood`
+    /// The settings and the diagnostics. While pretending, `<root>/<profile>`.
     pub root: str
     pub profile: str
-    /// Real Bluetooth, displays and docks. Otherwise everything the app watches and moves is pretended.
+    /// "AutoPair", or what a build under another name is called.
+    pub title: str
+    /// `false` after `--pretend`: everything the app watches and moves is made up.
     pub real: bool
     /// For tests: alerts only go to the diagnostics.
     pub quiet: bool
@@ -27,7 +18,7 @@ pub struct App {
     pub mac: autopair.Mac
     pub trust: autopair.Trust
     pub hardware: Option<autopair.Hardware>
-    pub saved: Vec<Saved>
+    pub saved: Vec<autopair.Saved>
     pub pretend: Pretend
     pub displays: Vec<str>
     pub attached: Vec<autopair.Hardware>
@@ -154,16 +145,40 @@ pub fn App.status(mut a: App) -> str needs { Os } {
 
 // ── Settings and the diagnostics file ───────────────────────────────────────
 
-pub fn App.folder(a: App) -> str { "${a.root}/${a.profile}/${if a.real { "real" } else { "pretend" }}" }
+pub fn App.folder(a: App) -> str { if a.real { a.root.clone() } else { "${a.root}/${a.profile}" } }
 
-pub fn read_settings(folder: str) -> Settings needs { Os } {
-    let fresh = Settings { id: uuid(), trigger: .ExternalDisplay, hardware: .None, devices: [], trusted: [], pretend_paired: [] }
-    let text = std.sys.Fs.read_text("$folder/settings.json") ?? return fresh
-    std.json.decode<Settings>(text) ?? fresh
+/// The first time, a real AutoPair takes over what AutoPair 1 knew. Its preferences stay as they are, so one can go back to it.
+pub fn read_settings(folder: str, real: bool) -> autopair.Settings needs { Os } {
+    if (try std.sys.Fs.read_text("$folder/settings.json")).ok() is .Some(text) {
+        if (try std.json.decode<autopair.Settings>(text)).ok() is .Some(s) { return s }
+        note(folder, "couldn't read the settings; starting over")
+    }
+    let old = preference("AutoPairInstanceID")
+    if !real || old.is_empty() { return autopair.Settings.new(uuid()) }
+    let devices: Vec<str> = []
+    if Kit.preference(ns("AutoPairSavedDevices"), ns(HOME)) is .Some(list) {
+        if Kit.is_kind(list, Kit.array_class()) { for i in 0u64..Kit.count(list) { devices.push(text(.Some(Kit.at(list, i)))) } }
+        Kit.drop(list)
+    }
+    let s = autopair.V1 {
+        id: old, trigger: preference("AutoPairOwnershipTrigger"), hardware: preference("AutoPairOwnershipHardware"), devices
+        about: preference("AutoPairSavedDeviceInfo"), trusted: preference("AutoPairTrustedComputers")
+    }.settings()
+    note(folder, "took over from AutoPair 1: ${s.devices.len()} devices, ${s.trusted.len()} trusted Macs")
+    s
+}
+/// AutoPair's bundle id, whatever this build is called.
+pub const HOME: str = "com.ericclemmons.AutoPair"
+priv fn preference(key: str) -> str needs { Os } {
+    let .Some(v) = Kit.preference(ns(key), ns(HOME)) else { return "" }
+    defer Kit.drop(v)
+    if !Kit.is_kind(v, Kit.ns_data_class()) { return text(.Some(v)) }
+    let .Some(s) = Kit.decoded(Kit.alloc(Kit.string_class()), v, 4) else { return "" }
+    text(.Some(Kit.autorelease(s)))
 }
 pub fn save(h: u64) needs { Os } {
     let (path, text) = with<(str, str)>(h) { mut a =>
-        let s = Settings {
+        let s = autopair.Settings {
             id: a.trust.me.id.clone(), trigger: a.mac.kind, hardware: a.hardware.clone(), devices: a.saved.clone(), trusted: a.trust.trusted.clone()
             pretend_paired: a.pretend.paired.clone()
         }

@@ -1,0 +1,46 @@
+/// The rules, in words somebody at the desk could check.
+///
+///   the devices   the keyboard, mouse or trackpad picked in the menu
+///   the trigger   a Mac's external display, or the dock picked in the menu. It counts once it was there for a second
+///   letting go    removing the pairing. Nobody can use a device that no Mac is paired with until it is switched off and on
+namespace scenes
+
+/// What somebody at the desk could see happen.
+@derive(Copy, Eq, Show) pub enum Fact {
+    LetGo { who: Who, wanted: bool, place: Place }
+    /// It removed a pairing to make a new one with the same device.
+    Replaced { who: Who, refused: bool }
+    /// A trusted Mac asked it to let go, and heard this.
+    Answered { who: Who, released: bool, still_paired: bool, has_it: bool }
+    /// macOS wanted to sleep and waited this long for us.
+    Slept { who: Who, waited: u64 }
+}
+@derive(Copy, Eq, Show) pub enum Place { Away, AtItsTrigger, OnItsWayToSleep }
+
+/// Every time something happens.
+pub fn always(f: Fact) -> Vec<(str, bool)> {
+    match f {
+        .LetGo { wanted, place, .. } => [
+            ("a Mac lets go only when a trusted Mac wants the devices", wanted),
+            ("a Mac at its trigger lets go only on its way to sleep", place != .AtItsTrigger),
+        ]
+        .Replaced { refused, .. } => [("a pairing is replaced only after the device refused it", refused)]
+        .Answered { released, still_paired, .. } => [("a Mac that says it let go is no longer paired", !released || !still_paired)]
+        .Slept { waited, .. } => [("sleep never waits longer than 12 seconds", waited <= 12_000)]
+    }
+}
+
+/// Once nothing moves any more and the devices are awake.
+pub fn in_the_end(w: World) -> Vec<(str, bool)> {
+    let waiting = [who for who in BOTH if w.should_have(who)]
+    [("a Mac at its trigger has the devices", waiting.is_empty() || waiting.any({ who => w.has(who) }))]
+}
+
+/// What must be able to happen. Code that never does anything would keep all the rules above.
+pub fn sometimes(w: World) -> Vec<(str, bool)> {
+    [
+        ("the devices go from one Mac to the other", w.facts.any({ f => f is .LetGo { who, .. } && w.has(who.other()) }))
+        ("a Mac at its trigger refuses", w.facts.any({ f => f is .Answered { released: false, has_it: true, .. } }))
+        ("a Mac lets go on its way to sleep", w.facts.any({ f => f is .LetGo { place: .OnItsWayToSleep, .. } }))
+    ]
+}

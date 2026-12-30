@@ -11,8 +11,8 @@ const keyboard = "00-00-00-00-00-01"
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 class Mac {
-  constructor(folder, name) { this.folder = folder; this.name = name; this.dir = join(folder, name, "pretend") }
-  start() { this.process = spawn(app, ["--folder", this.folder, "--profile", this.name, "--quiet"], { stdio: "inherit" }) }
+  constructor(folder, name) { this.folder = folder; this.name = name; this.dir = join(folder, name) }
+  start() { this.process = spawn(app, ["--pretend", "--folder", this.folder, "--profile", this.name, "--quiet"], { stdio: "inherit" }) }
   stop() { this.process?.kill("SIGKILL") }
   async tell(...lines) {
     while (existsSync(join(this.dir, "tell"))) await sleep(20)
@@ -26,7 +26,7 @@ class Mac {
 
 /** Two Macs that trust each other and have both selected the keyboard, which is with A. */
 async function play(title, story) {
-  const folder = mkdtempSync(join(tmpdir(), "autopair-blood-"))
+  const folder = mkdtempSync(join(tmpdir(), "autopair-"))
   const a = new Mac(folder, "A"), b = new Mac(folder, "B")
   const lines = [title]
   const has = () => { try { return readFileSync(join(folder, "pretend devices", keyboard), "utf8") } catch { return "?" } }

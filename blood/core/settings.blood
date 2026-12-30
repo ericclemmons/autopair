@@ -1,0 +1,57 @@
+/// What AutoPair remembers, and how it takes over what AutoPair 1 (the Swift app) remembered.
+namespace autopair
+
+@derive(Eq, Show, std.Json) pub struct Saved { pub address: str, pub name: str, pub major: u32, pub minor: u32, pub seen_at: Option<i64> }
+@derive(Eq, std.Json) pub struct Settings {
+    pub id: str
+    pub trigger: TriggerKind
+    pub hardware: Option<Hardware>
+    pub devices: Vec<Saved>
+    pub trusted: Vec<Trusted>
+    /// Pretend mode only: which devices this pretend Mac has a pairing with.
+    pub pretend_paired: Vec<str>
+}
+pub fn Settings.new(id: str) -> Settings {
+    Settings { id: id.clone(), trigger: .ExternalDisplay, hardware: .None, devices: [], trusted: [], pretend_paired: [] }
+}
+
+/// The preferences of AutoPair 1. It kept lists and records as JSON.
+pub struct V1 { pub id: str, pub trigger: str, pub hardware: str, pub devices: Vec<str>, pub about: str, pub trusted: str }
+
+@derive(std.Json) priv struct V1Device { address: str, name: str, majorClass: u32, minorClass: u32, @std.Json(omit_empty) lastSeenAt: Option<f64> }
+@derive(std.Json) priv struct V1Hardware {
+    transport: str, vendorName: str, productName: str
+    @std.Json(omit_empty) vendorID: Option<i64>
+    @std.Json(omit_empty) productID: Option<i64>
+    @std.Json(omit_empty) serialNumber: Option<str>
+}
+@derive(std.Json) priv struct V1Trusted { id: str, name: str, secret: str }
+
+/// Seconds between 1970, where Blood counts from, and 2001, where Swift does.
+const SWIFT_EPOCH: i64 = 978_307_200
+
+/// This Mac keeps its id and the secrets it shares, so the other Macs go on trusting it. Whatever can't be read is left out.
+pub fn V1.settings(v: V1) -> Settings {
+    let about = std.json.decode<Map<str, V1Device>>(v.about) ?? Map.new()
+    let devices = [v1_device(address, about.get_view(address)) for address in v.devices]
+    devices.sort_by({ (a: Saved, b: Saved) -> Ordering => a.address.cmp(b.address) })
+    let hardware: Option<Hardware> = if (try std.json.decode<V1Hardware>(v.hardware)).ok() is .Some(h) {
+        .Some(Hardware {
+            plug: if h.transport == "thunderbolt" { .Thunderbolt } else { .Usb }, vendor: h.vendorID, product: h.productID
+            vendor_name: h.vendorName.clone(), name: h.productName.clone(), serial: h.serialNumber.clone()
+        })
+    } else { .None }
+    let trusted: Vec<Trusted> = []
+    for t in std.json.decode<Vec<V1Trusted>>(v.trusted) ?? [] {
+        if unb64(t.secret) is .Some(secret) { trusted.push(Trusted { id: t.id.clone(), name: t.name.clone(), secret: secret.clone() }) }
+    }
+    Settings {
+        id: v.id.clone(), devices, hardware, trusted, pretend_paired: []
+        trigger: if v.trigger == "connectedHardware" { .ConnectedHardware } else { .ExternalDisplay }
+    }
+}
+priv fn v1_device(address: str, about: Option<view V1Device>) -> Saved {
+    let .Some(d) = about else { return Saved { address: address.clone(), name: "", major: 0, minor: 0, seen_at: .None } }
+    let seen_at: Option<i64> = if d.lastSeenAt is .Some(t) { .Some(t.to_i64() + SWIFT_EPOCH) } else { .None }
+    Saved { address: address.clone(), name: d.name.clone(), major: d.majorClass, minor: d.minorClass, seen_at }
+}

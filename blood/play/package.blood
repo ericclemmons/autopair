@@ -1,2 +1,0 @@
-/// `core` as WebAssembly, for the scenes: one handle per Mac, JSON in and out.
-Package { name: "play", version: "0.1.0", entry: "play.root", caps: [], ffi: Ffi { symbols: ["mac_*"] }, deps: [Dep { name: "autopair" }] }

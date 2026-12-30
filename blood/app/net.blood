@@ -12,20 +12,20 @@ priv enum For { Round { round: u32, with: str }, Pairing { with: str, code: str,
 priv struct Talk { id: u32, line: Obj, why: For, frame: Vec<u8>, reading: bool }
 /// A Mac that waits for us to let go.
 priv struct Waiting { ask: u32, talk: u32, from: str, devices: Vec<str> }
-pub struct Net { pub found: Vec<Found>, pub epoch: u32, priv listener: Option<Obj>, priv browser: Option<Obj>, priv talks: Vec<Talk>, priv rounds: Vec<Round>, priv waiting: Vec<Waiting> }
+pub struct Net { pub found: Vec<Found>, priv talks: Vec<Talk>, priv rounds: Vec<Round>, priv waiting: Vec<Waiting> }
 
-pub fn Net.none(epoch: u32) -> Net { Net { found: [], epoch, listener: .None, browser: .None, talks: [], rounds: [], waiting: [] } }
+pub fn Net.new() -> Net { Net { found: [], talks: [], rounds: [], waiting: [] } }
 
 pub const ANSWERS_WITHIN: u64 = 8000
 /// Asked while the Mac is held awake.
 pub const WANTS_WITHIN: u64 = 3000
 pub const AWAY: str = "Unavailable — this Mac may be sleeping, offline, or running an older AutoPair."
 
-/// Its own Bonjour types, so neither the installed AutoPair nor a pretend Mac ever hears from a real one.
-priv fn service_type(real: bool) -> str { if real { "_autopairblood._tcp" } else { "_apbpretend._tcp" } }
+/// The same as AutoPair 1, which speaks the same language. A pretend Mac never hears from a real one.
+priv fn service_type(real: bool) -> str { if real { "_autopair._tcp" } else { "_apbpretend._tcp" } }
 
 pub fn start_net(h: u64) needs { Os } {
-    let (real, id, name, nw, epoch) = with<(bool, str, str, Nw, u32)>(h) { mut a => (a.real, a.trust.me.id.clone(), a.trust.me.name.clone(), a.nw, a.net.epoch) }
+    let (real, id, name, nw) = with<(bool, str, str, Nw)>(h) { mut a => (a.real, a.trust.me.id.clone(), a.trust.me.name.clone(), a.nw) }
     let short = ""
     let raw = std.bytes.of_str(name)
     for i in 0u64..raw.len() { if raw[i] < 128 && short.len() < 20 { short = "$short${name[i..i + 1]}" } }
@@ -40,11 +40,10 @@ pub fn start_net(h: u64) needs { Os } {
             let states = Kit.state_block { s, e => net_state(h, "listener", s, e) }
             Kit.nw_listener_state(l, states)
             objc.block_release(move states)
-            let accepts = Kit.accept_block { c => accept(h, epoch, c) }
+            let accepts = Kit.accept_block { c => accept(h, c) }
             Kit.nw_listener_accept(l, accepts)
             objc.block_release(move accepts)
             Kit.nw_listener_start(l)
-            with<()>(h) { mut a => a.net.listener = .Some(l) }
         } else { log(h, "network: couldn't listen") }
         let d = Kit.nw_browse_bonjour(kind, .None)
         let b = Kit.nw_browser(d, tcp)
@@ -53,27 +52,18 @@ pub fn start_net(h: u64) needs { Os } {
         let states = Kit.state_block { s, e => net_state(h, "browser", s, e) }
         Kit.nw_browser_state(b, states)
         objc.block_release(move states)
-        let results = Kit.results_block { old, new, done => seen(h, epoch, old, new, done) }
+        let results = Kit.results_block { old, new, done => seen(h, old, new, done) }
         Kit.nw_browser_results(b, results)
         objc.block_release(move results)
         Kit.nw_browser_start(b)
-        with<()>(h) { mut a => a.net.browser = .Some(b) }
     }
     Kit.drop(tcp)
-}
-pub fn stop_net(h: u64) needs { Os } {
-    let old = with<Net>(h) { mut a => let next = a.net.epoch + 1; std.mem.replace(mut a.net, Net.none(next)) }
-    if old.listener is .Some(l) { Kit.nw_listener_cancel(l); Kit.drop(l) }
-    if old.browser is .Some(b) { Kit.nw_browser_cancel(b); Kit.drop(b) }
-    for t in old.talks { Kit.nw_connection_cancel(t.line); Kit.drop(t.line) }
-    for f in old.found { Kit.drop(f.endpoint) }
 }
 priv fn net_state(h: u64, who: str, state: i32, error: Option<Obj>) needs { Os } {
     log(h, "network: $who state $state${if error is .Some(e) { ", error ${Kit.nw_error_code(e)}" } else { "" }}")
 }
 
-priv fn seen(h: u64, epoch: u32, old: Option<Obj>, new: Option<Obj>, done: bool) needs { Os } {
-    if (with<bool>(h) { mut a => a.net.epoch != epoch }) { return }
+priv fn seen(h: u64, old: Option<Obj>, new: Option<Obj>, done: bool) needs { Os } {
     if old is .Some(r) {
         let e = Kit.nw_result_endpoint(r)
         if peer_name(e) is .Some(p) { forget_found(h, p.id) }
@@ -187,8 +177,7 @@ priv fn talk(h: u64, to: Obj, m: autopair.Message, move why: For, within: u64) n
     std.hot.box_put<App>(h, move a)
     begin_talk(h, id, line, within)
 }
-priv fn accept(h: u64, epoch: u32, line: Obj) needs { Os } {
-    if (with<bool>(h) { mut a => a.net.epoch != epoch }) { Kit.nw_connection_cancel(line); return }
+priv fn accept(h: u64, line: Obj) needs { Os } {
     let id = with<u32>(h) { mut a =>
         let id = a.id()
         a.net.talks.push(Talk { id, line: Kit.keep(line), why: .Incoming, frame: [], reading: false })

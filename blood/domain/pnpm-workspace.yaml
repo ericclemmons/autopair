@@ -1,5 +1,0 @@
-minimumReleaseAge: 0
-blockExoticSubdeps: false
-allowBuilds:
-  esbuild: true
-  msgpackr-extract: false

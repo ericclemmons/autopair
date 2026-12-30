@@ -1,0 +1,110 @@
+/// The scenes. Each one must always end as it says: with a display as the trigger and with a dock, and again and again while one message
+/// gets lost or one Bluetooth call fails. (After such a failure people may have to do what the menu bar asks for: click the keyboard, or
+/// switch it off and on.) They start with both Macs awake and trusting each other. Desk is at its trigger and has the keyboard.
+namespace scenes
+
+/// Until nothing moves any more.
+const SETTLES: u64 = 150_000
+
+priv fn play(kind: autopair.TriggerKind, steps: Vec<Step>, fault: Fault, helpful: bool, loud: bool) -> World {
+    let w = World.new(kind, fault, loud)
+    for s in steps { w.step(s) }
+    w.run(SETTLES)
+    if !helpful || !w.failed { return w }
+    for help in [Step.Click, Step.SwitchOffAndOn] {
+        if w.ask_for_help().is_empty() || w.reachable() { continue }
+        w.step(help)
+        w.run(SETTLES)
+    }
+    w
+}
+/// What is wrong with how it ended.
+priv fn wrong(w: World, typing: Typing, help: Option<Who>) -> Vec<str> {
+    let out: Vec<str> = []
+    if w.typing() != typing { out.push("one can type ${w.typing()}, not $typing") }
+    let asks = w.ask_for_help()
+    if asks != (if help is .Some(who) { [who] } else { [] }) { out.push("asking for help: $asks") }
+    for f in w.facts { for (rule, holds) in always(f) { if !holds { out.push("broken: $rule") } } }
+    if w.reachable() { for (rule, holds) in in_the_end(w) { if !holds { out.push("broken: $rule") } } }
+    out
+}
+priv fn scene(steps: Vec<Step>, typing: Typing, help: Option<Who> = .None) needs { std.test.Asserts } {
+    for kind in [autopair.TriggerKind.ExternalDisplay, autopair.TriggerKind.ConnectedHardware] {
+        expect(kind, steps, .None, typing, help)
+        for nth in 1u64..1000 { if !expect(kind, steps, .LoseMessage { nth }, typing, help) { break } }
+        for nth in 1u64..1000 { if !expect(kind, steps, .FailRadio { nth }, typing, help) { break } }
+    }
+}
+/// `false`: the scene was over before the fault.
+priv fn expect(kind: autopair.TriggerKind, steps: Vec<Step>, fault: Fault, typing: Typing, help: Option<Who>) -> bool needs { std.test.Asserts } {
+    let w = play(kind, steps, fault, help.is_none(), false)
+    let bad = wrong(w, typing, help)
+    if !bad.is_empty() {
+        let story = play(kind, steps, fault, help.is_none(), true).story
+        std.test.fail_msg("$kind, $fault: ${std.text.join(bad, "; ")}\n${std.text.join(story, "\n")}")
+    }
+    w.failed
+}
+
+// ── Moving ──────────────────────────────────────────────────────────────────
+
+test "moving the dock moves the keyboard" { scene([.Undock(.Desk), .Wait(1000), .Dock(.Laptop)], .On(.Laptop)) }
+test "also when the other Mac is docked first" { scene([.Dock(.Laptop), .Wait(3000), .Undock(.Desk)], .On(.Laptop)) }
+test "and back again" { scene([.Undock(.Desk), .Dock(.Laptop), .Wait(30_000), .Undock(.Laptop), .Dock(.Desk)], .On(.Desk)) }
+test "undocking without a Mac to go to keeps the keyboard" { scene([.Undock(.Desk)], .On(.Desk)) }
+test "two docked Macs: the one that has it keeps it" { scene([.Dock(.Laptop)], .On(.Desk), .Some(.Laptop)) }
+test "a dock that flaps changes nothing" { scene([.Flap(.Desk), .Wait(5000), .Flap(.Desk)], .On(.Desk)) }
+test "a dock that flaps changes nothing while another docked Mac waits" {
+    scene([.Dock(.Laptop), .Wait(20_000), .Flap(.Desk)], .On(.Desk), .Some(.Laptop))
+}
+
+// ── A keyboard that sleeps ──────────────────────────────────────────────────
+
+test "the keyboard slept through the move: its switch brings it" {
+    scene([.Undock(.Desk), .KeyboardSleeps, .Dock(.Laptop), .Wait(20_000), .SwitchOffAndOn], .On(.Laptop))
+}
+test "the keyboard sleeps at its own Mac: the pairing stays" { scene([.KeyboardSleeps], .ClickAway(.Desk), .Some(.Desk)) }
+test "undocking stops asking for a click" { scene([.KeyboardSleeps, .Wait(60_000), .Undock(.Desk)], .ClickAway(.Desk)) }
+test "Retry Handoff finds a keyboard that was switched off and on" {
+    scene([.Undock(.Desk), .KeyboardSleeps, .Dock(.Laptop), .Wait(60_000), .SwitchOffAndOn, .Retry(.Laptop)], .On(.Laptop))
+}
+
+// ── A Mac that sleeps, or is away ───────────────────────────────────────────
+
+test "the other Mac can't be reached: we still get it once it's free" {
+    scene([.Undock(.Desk), .Close(.Desk), .Wait(5000), .Dock(.Laptop), .Click], .On(.Laptop))
+}
+test "closing the lid at the dock keeps the keyboard" { scene([.Close(.Desk), .Wait(20_000), .Open(.Desk), .Click], .On(.Desk)) }
+test "closing the lid at the dock keeps it while another docked Mac waits" {
+    scene([.Dock(.Laptop), .Wait(20_000), .Close(.Desk)], .ClickAway(.Desk), .Some(.Laptop))
+}
+test "closing the lid with nobody waiting keeps the pairing" { scene([.Undock(.Desk), .Close(.Desk), .Wait(20_000)], .ClickAway(.Desk)) }
+test "closing the lid on battery hands it to the Mac that waits" { scene([.Dock(.Laptop), .Wait(20_000), .CloseOnBattery(.Desk)], .On(.Laptop)) }
+test "the other Mac was off the network and comes back" {
+    scene([.LeaveNetwork(.Laptop), .Dock(.Laptop), .Undock(.Desk), .Wait(20_000), .JoinNetwork(.Laptop)], .On(.Laptop))
+}
+test "asleep at home, docked at work, opened again without a dock: it stays at work" {
+    scene([.Undock(.Desk), .Close(.Desk), .Wait(5000), .Dock(.Laptop), .Click, .Wait(30_000), .Open(.Desk)], .On(.Laptop))
+}
+
+// ── Found by random orders ──────────────────────────────────────────────────
+// AutoPair 1 gets the first two wrong with a dock, and the third with a display.
+
+test "Desk's dock flaps just as Laptop asks: Desk still wants its keyboard back" {
+    scene([.Dock(.Laptop), .Flap(.Desk), .Undock(.Laptop)], .On(.Desk))
+}
+test "Desk wakes up before its dock does" {
+    scene([.Close(.Desk), .Wait(20_000), .Undock(.Desk), .Open(.Desk), .Wait(300), .Dock(.Desk), .Click], .On(.Desk))
+}
+test "the dock came back while Desk slept: Desk keeps its keyboard" {
+    scene([.Undock(.Desk), .Close(.Desk), .Wait(5000), .Dock(.Desk), .Dock(.Laptop), .Wait(2000), .Open(.Desk), .Click], .On(.Desk), .Some(.Laptop))
+}
+test "the keyboard refuses an old pairing: we make a new one" {
+    scene(
+        [
+            .Undock(.Desk), .Close(.Desk), .Wait(5000), .Dock(.Laptop), .Click, .Wait(30_000), .Undock(.Laptop), .Close(.Laptop)
+            .Wait(5000), .Dock(.Desk), .Open(.Desk), .Click
+        ],
+        .On(.Desk),
+    )
+}

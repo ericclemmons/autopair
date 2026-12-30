@@ -15,6 +15,9 @@ pub extern service Kit {
     @objc("release") fn drop(o: Obj)
     @objc("autorelease") fn autorelease(o: Obj) -> Obj
     @objc("isKindOfClass:") fn is_kind(o: Obj, c: objc.ObjcClass) -> bool
+    @objc_class("NSData") fn ns_data_class() -> objc.ObjcClass
+    @objc("initWithData:encoding:") fn decoded(s: Obj, data: Obj, encoding: u64) -> Option<Obj>
+    fn preference(key: Obj, app: Obj) -> Option<Obj> = "CFPreferencesCopyAppValue"
     @objc("respondsToSelector:") fn responds(o: Obj, s: objc.ObjcSel) -> bool
     @objc("instancesRespondToSelector:") fn instances_respond(c: objc.ObjcClass, s: objc.ObjcSel) -> bool
     @objc("performSelector:withObject:afterDelay:") fn soon(o: Obj, s: objc.ObjcSel, arg: Option<Obj>, delay: f64)
