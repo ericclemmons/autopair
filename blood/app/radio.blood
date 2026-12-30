@@ -231,5 +231,6 @@ pub fn pretend_due(h: u64) needs { Os } {
     }
     if events.is_empty() { return }
     save(h)
-    while (try events.remove(0)).ok() is .Some(e) { tell(h, e) }
+    events.reverse()
+    while (try events.pop()).ok() is .Some(e) { tell(h, e) }
 }

@@ -128,6 +128,19 @@ async function alone({ a, b, until }) {
   await until("A is off with the keyboard: B tries, and says that it can't", () => b.status.startsWith("Can't reach"), 62)
 }
 
-const all = { pairing, moving, refusing, sleeping, alone }
+async function docking({ a, b, has, until, stays }) {
+  const dock = JSON.stringify({ plug: "Thunderbolt", vendor: 1, product: 1, vendor_name: "Pretend", name: "Pretend Dock", serial: null })
+  await a.tell("dock:on", `hardware:${dock}`)
+  await until("A owns the keyboard by its dock, not a display", () => a.status === "Devices connected")
+  await b.tell("dock:on", `hardware:${dock}`)
+  await until("B is docked too; A refuses", () => a.log.includes("asked for the devices; refused"))
+  await a.tell("dock:off")
+  await a.tell("dock:on")
+  await stays("A's dock drops out for a moment: A keeps the keyboard", () => has() === "A", 2)
+  await a.tell("dock:off")
+  await until("A leaves its dock, and B gets the keyboard", () => has() === "B" && b.status === "Devices connected", 50)
+}
+
+const all = { pairing, docking, moving, refusing, sleeping, alone }
 const picked = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(all)
 await Promise.all(picked.map((name) => play(name, all[name])))

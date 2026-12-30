@@ -68,13 +68,18 @@ pub fn tell(h: u64, move event: autopair.Event) needs { Os } {
             std.hot.box_put<App>(h, move b)
             break
         }
-        let effects: Vec<autopair.Effect> = []
-        if (try b.inbox.remove(0)).ok() is .Some(e) {
-            let see = b.look()
-            effects = b.mac.step(now(), see, e)
-        }
+        let events = std.mem.take(mut b.inbox)
         std.hot.box_put<App>(h, move b)
-        for e in effects { perform(h, e) }
+        // What they lead to joins the inbox, for the next round.
+        for e in events {
+            let effects = with<Vec<autopair.Effect>>(h) { mut a =>
+                // `core` wants to know whether the new trigger is there, not the old one.
+                if e is .TriggerPicked { kind } { a.mac.kind = kind }
+                let see = a.look()
+                a.mac.step(now(), see, e)
+            }
+            for x in effects { perform(h, x) }
+        }
     }
     show_status(h)
     arm(h)

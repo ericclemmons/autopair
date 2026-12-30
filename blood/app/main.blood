@@ -1,7 +1,7 @@
 /// AutoPair in Blood: starts pretending, and touches real Bluetooth only once somebody says so in its menu.
 namespace app
 
-pub fn main() needs { std.sys.Stdio } {
+pub fn main() {
     provide { Os } {
         let args: Vec<str> = []
         let list = Kit.arguments(Kit.process(Kit.process_class()))
@@ -84,7 +84,7 @@ priv fn listen(h: u64) needs { Os } {
     if !is_real(h) {
         let path = with<str>(h) { mut a => "${a.folder()}/tell" }
         if (try std.sys.Fs.read_text(path)).ok() is .Some(lines) {
-            try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => {} }
+            try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => log(h, "couldn't empty the mailbox") }
             for l in std.text.split(lines, "\n") { if !l.is_empty() { log(h, "> $l"); run(h, l) } }
         }
     }

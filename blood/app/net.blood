@@ -252,21 +252,21 @@ priv fn end(h: u64, id: u32, m: Option<autopair.Message>) needs { Os } {
     Kit.drop(t.line)
     match t.why {
         .Incoming => with<()>(h) { mut a => a.net.waiting.retain({ w => w.talk != id }) }
-        .Round { round, with: id } => {
+        .Round { round, with: other } => {
             let at = wall()
             with<()>(h) { mut a =>
-                let .Some(who) = a.trust.find(id) else { a.net.answered(round, .None, false, true); return }
+                let .Some(who) = a.trust.find(other) else { a.net.answered(round, .None, false, true); return }
                 let action = ""
                 for r in a.net.rounds { if r.id == round { action = match r.ask { .Release { .. } => "released", .Wants { .. } => "ownershipActive", .Diagnostics => "diagnosticsResult" } } }
-                let ok = if m is .Some(x) { x.senderID == id && a.trust.believes(x, action, at) } else { false }
+                let ok = if m is .Some(x) { x.senderID == other && a.trust.believes(x, action, at) } else { false }
                 let words = if m is .Some(x) && ok { (x.diagnosticData ?? AWAY).clone() } else { AWAY }
                 a.net.answered(round, .Some(Answer { from: who.name.clone(), text: words }), ok, true)
             }
             finish_part(h, round)
         }
-        .Pairing { with: id, code, nonce } => {
+        .Pairing { with: other, code, nonce } => {
             let .Some(x) = m else { paired_mac(h, .Err(.ConnectionFailed)); return }
-            let result = with<Result<autopair.Computer, autopair.PairError>>(h) { mut a => a.trust.paired(x, id, code, nonce) }
+            let result = with<Result<autopair.Computer, autopair.PairError>>(h) { mut a => a.trust.paired(x, other, code, nonce) }
             if result is .Ok(_) { trust_changed(h) }
             paired_mac(h, result)
         }
