@@ -375,7 +375,7 @@ priv fn picture(h: u64, path: str) needs { Os } {
 
 // ── Alerts ──────────────────────────────────────────────────────────────────
 
-pub fn alert(title: str, message: str, buttons: Vec<str>, more: Option<Obj>) -> bool needs { Os } {
+priv fn alert(title: str, message: str, buttons: Vec<str>, more: Option<Obj>) -> bool needs { Os } {
     let a = Kit.autorelease(Kit.new(Kit.alert_class()))
     Kit.set_message(a, ns(title))
     Kit.set_informative(a, ns(message))

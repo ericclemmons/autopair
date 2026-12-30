@@ -16,7 +16,7 @@ node two-macs.mjs           # two copies of the app hand over a pretend keyboard
 build/app --look            # what it sees on this Mac: displays, docks, power
 ```
 
-`AutoPair Dev` uses real Bluetooth, and says so if AutoPair already runs. With `--pretend` it has a made-up display, dock, lid and three
+`AutoPair Dev` uses real Bluetooth, and quits an AutoPair that already runs. With `--pretend` it has a made-up display, dock, lid and three
 devices, moved from the "Pretending" menu. Then `<folder>/<profile>/tell` is a mailbox: write `display:on`, `dock:off`, `sleep`, `menu` or any
 of the menu's commands into it, one per line, and read `diagnostics.log` next to it.
 
