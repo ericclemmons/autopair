@@ -3,7 +3,7 @@
 ORDERS=${ORDERS:-1500}
 here=$(cd "$(dirname "$0")" && pwd); blood=$(cd "$here/../../.." && pwd); tmp=$(mktemp -d)
 one() { # one <nth> <what is wrong> <file> <perl substitution>
-  d=$tmp/$1; mkdir -p "$d/domain"; cp -R "$blood/core" "$blood/play" "$blood/app" "$blood/workspace.blood" "$blood/build.sh" "$d/"
+  d=$tmp/$1; mkdir -p "$d/domain"; cp -R "$blood/core" "$blood/play" "$blood/app" "$blood/workspace.blood" "$blood/package.lock" "$blood/build.sh" "$d/"
   perl -0pi -e "$4" "$d/core/$3"
   if cmp -s "$d/core/$3" "$blood/core/$3"; then echo "?  $2: NOTHING CHANGED"; return; fi
   if ! "$d/build.sh" core >"$d/log" 2>&1; then echo "?  $2: DOESN'T BUILD"; head -5 "$d/log"; return; fi
