@@ -16,7 +16,7 @@ jobs:
       # GITHUB_TOKEN-created events don't trigger other workflows, and
       # actions/checkout's credential helper overrides git remote URLs,
       # so the PAT must be passed here directly.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           token: ${{ secrets.TAP_TOKEN }}
