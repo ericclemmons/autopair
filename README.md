@@ -16,7 +16,32 @@ open /Applications/AutoPair.app
 ```
 
 Install and run AutoPair on **both Macs**. Approve Bluetooth and Local Network
-access when macOS asks.
+access when macOS asks. AutoPair 2 needs macOS 15 and Apple silicon.
+
+### From version 1 to 2
+
+AutoPair 2 is written in [Blood](https://github.com/anomalyco/blood). It takes over the
+devices, trigger, and trusted computers from version 1, so there is nothing to set up
+again. Quit AutoPair first; Homebrew doesn't stop the old one.
+
+```sh
+pkill -x AutoPair; brew update && brew upgrade --cask ericclemmons/tap/autopair
+open /Applications/AutoPair.app
+```
+
+The menu shows the version next to **Quit**. Both versions speak the same language, so
+one Mac can already run 2 while the other still runs 1.
+
+### Back to version 1
+
+Version 2 leaves the settings of version 1 as they were.
+
+```sh
+pkill -x AutoPair
+curl -fL https://github.com/ericclemmons/autopair/releases/download/v1.2.40/AutoPair.zip -o /tmp/AutoPair-1.zip &&
+  rm -rf /Applications/AutoPair.app && ditto -xk /tmp/AutoPair-1.zip /Applications &&
+  open /Applications/AutoPair.app
+```
 
 ## Set up both Macs
 
@@ -105,20 +130,25 @@ AutoPair instances can be discovered for setup but cannot release devices.
 
 ## Adding another trigger
 
-Implement `OwnershipTrigger`, add its case to `OwnershipTriggerKind`, and construct it
-in `OwnershipTriggerFactory`. The built-in Connected Hardware trigger already supports
+Add its case to `TriggerKind` in `blood/core/mac.blood`, say whether it is there in
+`App.look` (`blood/app/state.blood`), and tell the app when it moves, as
+`blood/app/watch.blood` does. The built-in Connected Hardware trigger already supports
 new USB and Thunderbolt products without code changes.
 
 ## Development
 
 ```sh
-make run
-swift test
+make pretend   # made-up displays, docks and devices; touches nothing real
+make run       # "AutoPair Dev", with real Bluetooth. Quit AutoPair first
+make test
 ```
+
+[blood/README.md](blood/README.md) says what is where.
 
 ## Releasing
 
-Every push to `main` auto-creates the next patch tag. CI builds, signs, notarizes,
+Every push to `main` auto-creates the next patch tag, or the version in `Info.plist` if
+that is higher. CI runs the tests, builds, signs, notarizes,
 creates the GitHub Release, and updates the
 [Homebrew tap](https://github.com/ericclemmons/homebrew-tap).
 
@@ -129,4 +159,5 @@ brew uninstall autopair
 ```
 
 Or delete `/Applications/AutoPair.app` and remove
-`~/Library/Preferences/com.ericclemmons.AutoPair.plist`.
+`~/Library/Application Support/AutoPair` and
+`~/Library/Preferences/com.ericclemmons.AutoPair.plist` (version 1).

@@ -2,45 +2,25 @@
 
 ## Requirements
 
-- macOS 14+
-- Xcode 15+ (or Swift 5.9+ toolchain)
+- macOS 15+ on Apple silicon, with Xcode's command line tools
+- [Blood](https://github.com/anomalyco/blood) 0.0.26 in `~/.blood/toolchains/v0.0.26`
 
 ## Local development
 
 ```sh
-# Debug build (default)
-bash build-app.sh
-
-# Run
-open AutoPair.app
-
-# Regression tests (no hardware required)
-swift test
+make pretend   # no hardware, no permissions needed for Bluetooth
+make run       # real Bluetooth, as "AutoPair Dev", next to the installed app
+make test
 ```
 
-Debug builds show an unfilled menu bar icon (`link.circle`) to distinguish from the release version (`link.circle.fill`).
-
-## Release build
-
-```sh
-bash build-app.sh release
-```
-
-Builds with optimizations and strips the binary.
+`AutoPair Dev` has its own bundle id and settings. While pretending, the menu bar icon is unfilled (`link.circle`).
 
 ## Releasing
 
-Push to `main` — CI computes and publishes the next patch version automatically.
-To build a release locally:
+Push to `main`. The workflows:
 
-```sh
-bash build-app.sh release
-```
-
-The release workflows:
-
-1. Increment `Info.plist` and create a version tag
-2. Build and notarize a release binary on `macos-14`
+1. Take the next patch version, or the one in `Info.plist` if that is higher, and create a tag
+2. Test, build, sign, and notarize the app on `macos-26`
 3. Create a GitHub Release
 4. Update [`ericclemmons/homebrew-tap`](https://github.com/ericclemmons/homebrew-tap)
 
@@ -48,16 +28,4 @@ Users get the update via `brew upgrade ericclemmons/tap/autopair`.
 
 ## Project structure
 
-```
-Sources/AutoPair/
-  AutoPairApp.swift      # App entry point, NSStatusItem + NSMenu
-  AppState.swift         # Composition root and persisted selections
-  OwnershipTrigger.swift # Trigger protocol, kinds, and factory
-  DisplayMonitor.swift   # External-display ownership trigger
-  ConnectedHardwareMonitor.swift # Event-driven USB/Thunderbolt trigger
-  HandoffController.swift # Ordered peer release → local acquisition
-  PeerManager.swift      # Bonjour pairing and authenticated handoff protocol
-  BluetoothManager.swift # Native IOBluetooth pair/release/connect
-  Log.swift              # Unified logging
-Tests/AutoPairTests/      # Trigger matching and transaction tests
-```
+See [blood/README.md](blood/README.md). `Sources/` and `Tests/` are AutoPair 1, in Swift.

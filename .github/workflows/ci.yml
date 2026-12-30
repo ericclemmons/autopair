@@ -1,6 +1,6 @@
 name: CI
 
-# Builds what a release would build, on the same runner, without signing or publishing anything.
+# Tests and builds what a release would build, on the same runner, without signing or publishing anything.
 on:
   pull_request:
   workflow_dispatch:
@@ -9,35 +9,17 @@ permissions:
   contents: read
 
 jobs:
+  blood:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/blood
+      - run: blood/build.sh test
+      - run: blood/build.sh release
+
+  # AutoPair 1. Its sources stay until AutoPair 2 has proven itself; nothing gets released from them.
   swift:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
       - run: swift test
-      - run: bash build-app.sh release
-
-  blood:
-    runs-on: macos-26
-    env:
-      BLOOD: 0.0.26
-      GH_TOKEN: ${{ github.token }}
-    defaults:
-      run:
-        working-directory: blood
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 26
-      - name: Install Blood
-        run: |
-          mkdir -p "$RUNNER_TEMP/blood" "$HOME/.blood/toolchains/v$BLOOD"
-          gh release download "v$BLOOD" -R anomalyco/blood -D "$RUNNER_TEMP/blood" -p "blood-$BLOOD-macos-arm64.tar.gz" -p SHA256SUMS.txt
-          (cd "$RUNNER_TEMP/blood" && grep "blood-$BLOOD-macos-arm64.tar.gz" SHA256SUMS.txt | shasum -a 256 -c)
-          tar -xzf "$RUNNER_TEMP/blood/blood-$BLOOD-macos-arm64.tar.gz" -C "$HOME/.blood/toolchains/v$BLOOD"
-      - run: ./build.sh test
-      - run: ./build.sh core
-      - run: ./build.sh app
-      - name: The behavior, played on the compiled Blood
-        run: npx --yes pnpm@12.14.0 install --frozen-lockfile && npm test
-        working-directory: blood/domain

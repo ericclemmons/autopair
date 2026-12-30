@@ -39,6 +39,9 @@ jobs:
           VERSION=${LAST_TAG#v}
           IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
           NEXT_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          # A higher version that somebody wrote into Info.plist by hand wins: that is how 2.0.0 came about.
+          WRITTEN=$(python3 -c "import plistlib; print(plistlib.load(open('Info.plist', 'rb'))['CFBundleShortVersionString'])")
+          if [ "$(printf '%s\n' "$NEXT_VERSION" "$WRITTEN" | sort -V | tail -1)" = "$WRITTEN" ]; then NEXT_VERSION="$WRITTEN"; fi
 
           COMMITS=$(git log "${LAST_TAG}..HEAD" --oneline --no-merges | grep -v "^$" || true)
 
