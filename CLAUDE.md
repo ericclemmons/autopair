@@ -7,7 +7,7 @@ Always commit after completing a task, without asking for confirmation.
 ## Build & Run
 
 ```bash
-make run       # "AutoPair Dev" with real Bluetooth: build, sign, relaunch. Quit the installed AutoPair first
+make run       # "AutoPair Dev" with real Bluetooth: build, sign, relaunch. It quits the installed AutoPair
 make pretend   # the same app with made-up displays, docks and devices; touches nothing real
 make test      # Blood's tests, the scenes, random orders, lints
 node blood/two-macs.mjs   # two pretend copies over real Bonjour and TCP, about a minute (after make build)

@@ -19,10 +19,7 @@ pub fn main() {
         make_classes()
         let app = Kit.app(Kit.app_class())
         let _ = Kit.set_policy(app, 1)
-        if real && another_runs() {
-            let _ = alert("AutoPair Is Already Running", "Two of them would pull the same keyboard back and forth. Quit the other one first.", ["Quit"], .None)
-            return
-        }
+        let replaced = if real { quit_others() } else { [] }
         let nw = provide { std.Unsafe } { Nw { off: Kit.nw_off().read(), default: Kit.nw_default().read(), message: Kit.nw_message().read() } }
         let icon = Kit.keep(Kit.status_item(Kit.bar(Kit.bar_class()), -1.0))
         let me = Kit.new(delegate_class())
@@ -35,6 +32,7 @@ pub fn main() {
         watch_hardware(h)
         watch_power(h)
         log(h, "started ${bundle_info("CFBundleShortVersionString") ?? "a bare build"}, ${if real { "with real Bluetooth" } else { "pretending" }}")
+        for pid in replaced { log(h, "quit the AutoPair that was still running ($pid)") }
         if real { watch_bluetooth(h) } else { listen(h) }
         save(h)
         start_net(h)
@@ -50,10 +48,24 @@ pub fn bundle_info(key: str) -> Option<str> needs { Os } {
     let value = text(Kit.info(Kit.bundle(Kit.bundle_class()), ns(key)))
     if value.is_empty() { .None } else { .Some(value) }
 }
-/// The released app counts, whether it is version 1 or this one.
-priv fn another_runs() -> bool needs { Os } {
-    let me: u64 = if bundle_info("CFBundleIdentifier") == .Some(HOME) { 1 } else { 0 }
-    Kit.count(Kit.running(Kit.running_class(), ns(HOME))) > me
+/// Two of them would pull the same keyboard back and forth, so the newest one stays: after an upgrade the old one, also version 1, still runs.
+priv fn quit_others() -> Vec<i32> needs { Os } {
+    let me = Kit.pid(Kit.process(Kit.process_class()))
+    let gone: Vec<i32> = []
+    for id in [HOME, "$HOME.dev"] {
+        let all = Kit.running(Kit.running_class(), ns(id))
+        for i in 0u64..Kit.count(all) {
+            let other = Kit.at(all, i)
+            let pid = Kit.pid(other)
+            if pid == me || pid <= 0 { continue }
+            let _ = Kit.ask_to_quit(other)
+            // Signal 0 only asks whether it's still there.
+            for _ in 0u64..30 { if Kit.signal(pid, 0) != 0 { break }; std.sys.Clock.sleep(std.time.millis(100)) }
+            if Kit.signal(pid, 0) == 0 { let _ = Kit.signal(pid, 9) }
+            gone.push(pid)
+        }
+    }
+    gone
 }
 
 /// The app as its settings left it.

@@ -1,6 +1,6 @@
 .PHONY: run pretend build test
 
-# Real Bluetooth. Quit the installed AutoPair first.
+# Real Bluetooth. It quits the installed AutoPair.
 run: build
 	pkill -x "AutoPair Dev" 2>/dev/null || true
 	open "blood/build/AutoPair Dev.app"

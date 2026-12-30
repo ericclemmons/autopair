@@ -22,10 +22,10 @@ access when macOS asks. AutoPair 2 needs macOS 15 and Apple silicon.
 
 AutoPair 2 is written in [Blood](https://github.com/anomalyco/blood). It takes over the
 devices, trigger, and trusted computers from version 1, so there is nothing to set up
-again. Quit AutoPair first; Homebrew doesn't stop the old one.
+again. When AutoPair 2 starts, it quits an older one that is still running.
 
 ```sh
-pkill -x AutoPair; brew update && brew upgrade --cask ericclemmons/tap/autopair
+brew update && brew upgrade --cask ericclemmons/tap/autopair
 open /Applications/AutoPair.app
 ```
 
@@ -139,7 +139,7 @@ new USB and Thunderbolt products without code changes.
 
 ```sh
 make pretend   # made-up displays, docks and devices; touches nothing real
-make run       # "AutoPair Dev", with real Bluetooth. Quit AutoPair first
+make run       # "AutoPair Dev", with real Bluetooth. Quits the installed AutoPair
 make test
 ```
 
