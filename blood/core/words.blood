@@ -1,0 +1,91 @@
+/// The words in the menu, and which piece of hardware is which.
+namespace autopair
+
+pub fn status(m: Mac, trigger_name: str, names: Vec<str>) -> str {
+    if m.unreachable && m.phase != .Owned {
+        return if names.len() == 1 { "Can't reach ${names[0]} — click it, or turn it off and on" }
+        else { "Can't reach your devices — click them, or turn them off and on" }
+    }
+    match m.phase {
+        .Releasing => "Releasing devices…"
+        .WaitingForPeer => "Waiting for other Mac to release…"
+        .Acquiring => "Connecting devices…"
+        .Owned => "Devices connected"
+        .Failed => "Handoff interrupted — waiting for device"
+        .Idle => if !trigger_name.is_empty() { trigger_name.clone() } else {
+            match m.kind { .ExternalDisplay => "No external display", .ConnectedHardware => "Selected hardware disconnected" }
+        }
+    }
+}
+
+/// Seconds since 1970.
+pub fn last_seen(at: Option<i64>, connected: bool, now: i64) -> str {
+    if connected { return "Now" }
+    let .Some(then) = at else { return "Unknown" }
+    let s = std.num.max(0i64, now - then)
+    if s < 60 { return "Just now" }
+    if s < 3600 { return "${s / 60}m ago" }
+    if s < 86400 { return "${s / 3600}h ago" }
+    let days = s / 86400
+    if days < 7 { return ago(days, "day") }
+    if days < 30 { return ago(days / 7, "week") }
+    if days < 365 { return ago(days / 30, "month") }
+    ago(days / 365, "year")
+}
+priv fn ago(n: i64, unit: str) -> str { if n == 1 { "$n $unit ago" } else { "$n ${unit}s ago" } }
+
+/// The SF Symbol for a device, from its Bluetooth class.
+pub fn symbol(name: str, major: u32, minor: u32) -> str {
+    let n = std.text.lower(name)
+    if major == 4 {
+        return if n.contains("airpods pro") { "airpodspro" } else if n.contains("airpods max") { "airpodsmax" } else if n.contains("airpods") { "airpods.gen3" } else { "headphones" }
+    }
+    match minor & 0x30 {
+        0x10 => "keyboard.fill"
+        0x30 => "keyboard.fill"
+        0x20 => if n.contains("trackpad") { "hand.point.up.left.fill" } else { "computermouse.fill" }
+        _ => "dot.radiowaves.left.and.right"
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json) pub enum Plug { Usb, Thunderbolt }
+/// A dock, hub or any other thing on a cable. Without `product` it means anything by that vendor.
+@derive(Eq, Show, std.Json) pub struct Hardware {
+    pub plug: Plug, pub vendor: Option<i64>, pub product: Option<i64>, pub vendor_name: str, pub name: str, pub serial: Option<str>
+}
+
+pub fn Hardware.title(h: Hardware) -> str {
+    let vendor = h.vendor_name.trim()
+    let name = h.name.trim()
+    if name.is_empty() { return vendor }
+    if vendor.is_empty() || std.text.lower(name).contains(std.text.lower(vendor)) { return name }
+    "$vendor — $name"
+}
+pub fn Hardware.matches(h: Hardware, other: Hardware) -> bool {
+    if h.plug != other.plug { return false }
+    if h.serial is .Some(s) && !s.is_empty() { return other.serial == .Some(s.clone()) }
+    if h.vendor.is_some() { return h.vendor == other.vendor && (h.product.is_none() || h.product == other.product) }
+    std.text.lower(h.vendor_name) == std.text.lower(other.vendor_name) && std.text.lower(h.name) == std.text.lower(other.name)
+}
+/// Not one of the Mac's own hubs and controllers.
+pub fn Hardware.worth_showing(h: Hardware) -> bool {
+    let t = std.text.lower(h.title())
+    if t.is_empty() { return false }
+    for own in ["root hub", "host controller", "appleusb", "thunderbolt bus"] { if t.contains(own) { return false } }
+    true
+}
+/// What the menu offers: everything that is plugged in, plus "anything by this vendor" for a dock that shows up as several things.
+pub fn choices(all: Vec<Hardware>) -> Vec<Hardware> {
+    let out: Vec<Hardware> = []
+    for h in all { if h.worth_showing() && !out.contains(h) { out.push(h.clone()) } }
+    let groups: Vec<Hardware> = []
+    for h in out {
+        if h.vendor_name.is_empty() { continue }
+        let same = out.filter({ o => o.plug == h.plug && o.vendor == h.vendor && o.vendor_name == h.vendor_name }).len()
+        let any = Hardware { plug: h.plug, vendor: h.vendor, product: .None, vendor_name: h.vendor_name.clone(), name: "${h.vendor_name} connected hardware", serial: .None }
+        if same > 1 && !groups.contains(any) { groups.push(any) }
+    }
+    out.append_move(move groups)
+    out.sort_by({ (a: Hardware, b: Hardware) -> Ordering => std.text.lower(a.title()).cmp(std.text.lower(b.title())) })
+    out
+}

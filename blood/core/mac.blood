@@ -193,7 +193,7 @@ priv fn Mac.due(mut m: Mac, see: Sight) {
         else if past(s.settles, m.now) { m.sleep = .Some(Sleep { settles: .None, limit: s.limit }); m.before_sleep(see) }
     }
 }
-priv fn past(at: Option<u64>, now: u64) -> bool { if at is .Some(at) { at <= now } else { false } }
+priv fn past(at: Option<u64>, now: u64) -> bool { if at is .Some(t) { t <= now } else { false } }
 
 // ── Who should have the devices ─────────────────────────────────────────────
 

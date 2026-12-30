@@ -1,0 +1,94 @@
+/// The expected bytes were made with the Swift app's own PeerCrypto (CryptoKit), so an old AutoPair would understand these.
+namespace autopair
+
+priv const NOW: i64 = 1800000000
+priv fn bytes(from: u8, n: u8) -> Vec<u8> { [from + i for i in 0u8..n] }
+priv fn a_mac(id: str) -> Trust { Trust.new(Computer { id: id.clone(), name: "The $id" }, []) }
+priv fn trusting(id: str, other: str) -> Trust {
+    let t = a_mac(id)
+    t.keep_for_test(other)
+    t
+}
+priv fn Trust.keep_for_test(mut t: Trust, other: str) { t.trusted.push(Trusted { id: other.clone(), name: "The $other", secret: bytes(100, 32) }) }
+priv fn release(t: Trust, nonce: Vec<u8>) -> Message { t.say("release", t.trusted[0], ["b0-aa", "a1-ff"], NOW, nonce) }
+
+test "a signed message is what the Swift app would send" {
+    let m = release(trusting("MAC-A", "MAC-B"), bytes(0, 16))
+    assert m.nonce == .Some("AAECAwQFBgcICQoLDA0ODw==")
+    assert m.authentication == .Some("BAVfgIw9QH6GIvxtfC93BEn/4+BzXmbcm5iQi1WF4oo=")
+}
+test "the proof of the code is what the Swift app would send" {
+    let m = a_mac("MAC-A").ask_to_pair("012345", bytes(0, 16))
+    assert m.action == "pair"
+    assert m.authentication == .Some("XfblKMtik3NCkhRjeXehR0bdQCrGsLx3j5Hs+YvvOB4=")
+}
+test "a secret sealed by the Swift app opens" {
+    let t = a_mac("MAC-A")
+    let answer = Message {
+        encryptedSecret: .Some("MjM0NTY3ODk6Ozw9V6BRWHFzsJ5qqWP7wXW0d3ug1B9UCvHMzNlDhhBydfZNRJDdGAeB+ScRotGJqPFg")
+        ..t.unsigned_for_test("MAC-B")
+    }
+    assert t.paired(answer, "MAC-B", "999999", bytes(0, 16)) is .Err(.InvalidCode)
+    assert t.paired(answer, "MAC-C", "012345", bytes(0, 16)) is .Err(.InvalidCode)
+    assert t.trusted.is_empty()
+    assert t.paired(answer, "MAC-B", "012345", bytes(0, 16)) is .Ok(_)
+    assert t.trusted[0].secret == bytes(100, 32)
+}
+priv fn Trust.unsigned_for_test(t: Trust, id: str) -> Message {
+    Message {
+        action: "paired", senderID: id.clone(), senderName: "B", addresses: .None, nonce: .None, timestamp: .None
+        authentication: .None, encryptedSecret: .None, diagnosticData: .None, error: .None
+    }
+}
+
+test "a message is believed once, for a minute, unchanged, and from a trusted Mac only" {
+    let b = trusting("MAC-B", "MAC-A")
+    let m = release(trusting("MAC-A", "MAC-B"), bytes(0, 16))
+    let stranger = a_mac("MAC-B")
+    assert !stranger.believes(m, "release", NOW)
+    assert !b.believes(m, "ownershipQuery", NOW)
+    assert !b.believes(m, "release", NOW + 61)
+    assert !b.believes(m, "release", NOW - 61)
+    assert !b.believes(Message { addresses: .Some(["b0-aa"]), ..m.clone() }, "release", NOW)
+    assert b.believes(m, "release", NOW + 60)
+    assert !b.believes(m, "release", NOW + 60)
+}
+
+test "two Macs trust each other after one code, and the code works once" {
+    let a = a_mac("MAC-A")
+    let b = a_mac("MAC-B")
+    let code = b.show_code(12345, NOW)
+    assert code == "012345"
+    let ask = a.ask_to_pair(code, bytes(0, 16))
+    let answer = b.answer_pairing(ask, NOW + 1, bytes(7, 32), bytes(50, 12))
+    assert a.paired(answer, "MAC-B", code, bytes(0, 16)) is .Ok(_)
+    assert a.trusted[0].id == "MAC-B" && b.trusted[0].id == "MAC-A" && a.trusted[0].secret == b.trusted[0].secret
+    assert b.believes(release(a, bytes(1, 16)), "release", NOW)
+    assert b.answer_pairing(ask, NOW + 2, bytes(7, 32), bytes(50, 12)).error == .Some("expired")
+    a.forget("MAC-B")
+    assert a.trusted.is_empty()
+}
+test "a code dies after five minutes, or five wrong guesses" {
+    let a = a_mac("MAC-A")
+    let b = a_mac("MAC-B")
+    let code = b.show_code(987654, NOW)
+    let right = a.ask_to_pair(code, bytes(0, 16))
+    assert b.answer_pairing(right, NOW + CODE_LASTS, bytes(7, 32), bytes(50, 12)).error == .Some("expired")
+    let again = b.show_code(987654, NOW)
+    for _ in 0u32..CODE_TRIES { assert b.answer_pairing(a.ask_to_pair("000000", bytes(0, 16)), NOW, bytes(7, 32), bytes(50, 12)).error == .Some("invalid") }
+    assert again == code
+    assert b.answer_pairing(right, NOW, bytes(7, 32), bytes(50, 12)).error == .Some("expired")
+    assert b.trusted.is_empty()
+}
+
+test "messages survive the wire, and Swift's JSON is understood" {
+    let m = release(trusting("MAC-A", "MAC-B"), bytes(0, 16))
+    let framed = m.frame() ?? []
+    assert frame_length(framed[0..4]) == .Some(framed.len() - 4)
+    assert Message.read(framed[4..]) == .Some(m.clone())
+    let swift = "{\"action\":\"release\",\"addresses\":[\"b0-aa\"],\"authentication\":\"x\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw==\",\"senderID\":\"MAC-A\",\"senderName\":\"Eric’s Mac \\/ 1\",\"timestamp\":1800000000}"
+    let .Some(read) = Message.read(std.bytes.of_str(swift)) else { assert false; return }
+    assert read.senderName == "Eric’s Mac / 1" && read.timestamp == .Some(NOW) && read.error.is_none()
+    assert frame_length([0u8, 0, 0, 0]).is_none() && frame_length([0u8, 1, 0, 1]).is_none() && frame_length([0u8, 1, 0, 0]) == .Some(LONGEST)
+    assert Message.read(std.bytes.of_str("{\"action\":1}")).is_none()
+}
