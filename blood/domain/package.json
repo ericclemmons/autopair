@@ -1,0 +1,16 @@
+{
+  "name": "autopair-domain",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node model/handoff/prove.ts && node model/handoff/scenes.ts && node model/handoff/orders.ts"
+  },
+  "dependencies": {
+    "@alchemy.run/domain": "https://pkg.alchemy.run/@alchemy.run/domain/06c177d",
+    "alchemy": "https://pkg.alchemy.run/alchemy/06c177d",
+    "effect": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@types/node": "^26",
+    "typescript": "7.1.1-rc"
+  }
+}

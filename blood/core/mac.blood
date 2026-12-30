@@ -164,9 +164,11 @@ priv fn Mac.watch(mut m: Mac, see: Sight) {
 priv fn Mac.trigger_moved(mut m: Mac, see: Sight) {
     match m.kind {
         .ExternalDisplay => m.look = .Some(m.now + DISPLAY_SETTLES)
+        // Back within the flap: usually nothing changed. But a wake or another Mac's question may have come in between, and then it did.
         .ConnectedHardware => if see.trigger {
             m.look = .None
             m.show(true, see)
+            m.should_own(true, see)
         } else if m.shown && m.look.is_none() { m.look = .Some(m.now + DOCK_FLAPS) }
     }
 }
@@ -203,7 +205,11 @@ priv fn Mac.should_own(mut m: Mac, active: bool, _see: Sight) {
 }
 
 /// Waking up and "Retry Handoff". The hint stays until the devices really are back.
+/// What the trigger was before is old news: the display may have come or gone while the Mac slept.
 priv fn Mac.retry(mut m: Mac, see: Sight) {
+    m.look = .None
+    m.claim = .None
+    m.shown = see.trigger
     let active = m.active(see)
     m.wants = .Some(active)
     m.fresh_start(!active)
@@ -319,6 +325,7 @@ priv fn Mac.peer_asks(mut m: Mac, ask: u32, devices: Vec<str>, see: Sight) {
         return
     }
     m.new_op()
+    m.wants = .Some(false)
     m.owned_since = .None
     m.fresh_start(true)
     m.phase = .Idle
