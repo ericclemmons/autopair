@@ -1,0 +1,2 @@
+/// AutoPair in Blood. `core` decides, `app` is the menu-bar app around it, `play` lends the same `core` to the scenes in ./domain.
+Workspace { members: ["core", "app", "play"], toolchain: "0.0.26" }

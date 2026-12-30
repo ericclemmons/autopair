@@ -1,0 +1,223 @@
+/// The Bluetooth part of a handoff, one device after the other: connect with the pairing we have, replace it only when
+/// the device refuses it, and let go until it is really gone. The radio itself is outside; it answers with events.
+namespace autopair
+
+pub const KEEPS_CONNECTED: u64 = 1000  // a new connection counts once it held this long
+pub const CONNECTS_WITHIN: u64 = 2000
+pub const CONNECT_AGAIN: u64 = 1000
+pub const FORGETS: u64 = 500
+pub const PAIRS_WITHIN: u64 = 12000
+pub const LINKED_PAIRS_WITHIN: u64 = 10000
+pub const RELEASES_WITHIN: u64 = 3000
+pub const LOOKS: u64 = 100
+/// Longer than any page timeout: macOS lost our call.
+pub const OPEN_LOST: u64 = 8000
+
+pub const SUCCESS: i32 = 0
+/// kIOReturnTimeout: the device is asleep, away or on its cable. It says nothing about the pairing.
+pub const TIMEOUT: i32 = -536870186
+
+@derive(Copy) priv enum Why { Acquire { op: u32, attempt: u64 }, LetGo { op: u32, sleep: bool }, Peer { ask: u32 } }
+/// What a connection that didn't hold leads to.
+@derive(Copy) priv enum Next { FirstLook, OpenIt, Opened { nth: u64 } }
+@derive(Copy) priv enum Step {
+    Look
+    Steady { since: Option<u64>, until: u64, next: Next }
+    Opening { nth: u64 }
+    Resting { until: u64, nth: u64 }
+    Forgotten { until: u64 }
+    Pairing { call: u32, until: u64, linked: bool, extended: bool, result: Option<i32> }
+    Removing { until: u64 }
+}
+priv struct Job { why: Why, devices: Vec<str>, at: u64, ok: bool, step: Step, new_pairing: bool }
+/// macOS is still opening a connection, perhaps for a job that is long gone. Nothing else starts until it's done.
+@derive(Copy) priv struct OpenCall { call: u32, lost: u64 }
+
+pub fn Sight.link(see: Sight, address: str) -> Link {
+    for l in see.links { if l.address == address { return l.clone() } }
+    Link { address: address.clone(), paired: false, connected: false }
+}
+
+fn Mac.start(mut m: Mac, why: Why, move devices: Vec<str>) {
+    m.jobs.push(Job { why, devices, at: 0, ok: true, step: .Look, new_pairing: false })
+}
+
+fn Mac.cancel_work(mut m: Mac) {
+    let dropped = std.mem.take(mut m.jobs)
+    for job in dropped {
+        if job.step is .Pairing { call, .. } { m.out.push(.StopPairing { call }) }
+        m.ended(job.why, false)
+    }
+}
+
+priv fn Mac.ended(mut m: Mac, why: Why, ok: bool) {
+    match why {
+        .Acquire { op, attempt } => if op == m.op { m.acquired(attempt, ok) }
+        .LetGo { op, sleep } => {
+            if op == m.op { m.phase = if ok { .Idle } else { .Failed } }
+            if sleep { m.allow_sleep() }
+        }
+        .Peer { ask } => m.out.push(.AnswerPeer { ask, released: ok })
+    }
+}
+
+fn Mac.work_due(m: Mac) -> Option<u64> {
+    if m.open is .Some(o) { return .Some(o.lost) }
+    if m.jobs.is_empty() { return .None }
+    .Some(match m.jobs[0].step {
+        .Look => m.now
+        .Resting { until, .. } => until
+        .Forgotten { until } => until
+        .Opening { .. } => m.now + LOOKS
+        .Steady { .. } => m.now + LOOKS
+        .Pairing { .. } => m.now + LOOKS
+        .Removing { .. } => m.now + LOOKS
+    })
+}
+
+/// Takes the current job as far as it goes right now.
+fn Mac.work(mut m: Mac, see: Sight) {
+    if m.open is .Some(o) && o.lost <= m.now { m.opened(o.call, TIMEOUT, see) }
+    while m.open.is_none() && m.jobs.len() > 0 {
+        let address = m.jobs[0].devices[m.jobs[0].at].clone()
+        if !m.advance(address, see.link(address)) { return }
+    }
+}
+
+/// One step of the job for one device. `false`: it waits for time, or for the radio.
+priv fn Mac.advance(mut m: Mac, address: str, link: Link) -> bool {
+    let now = m.now
+    match m.jobs[0].step {
+        .Look => {
+            m.note("$address: paired=${link.paired}, connected=${link.connected}")
+            if m.jobs[0].why is .Acquire {
+                if link.connected { m.steady(.FirstLook) } else { m.first_try(link) }
+            } else if link.paired || link.connected {
+                m.out.push(.Forget { address: address.clone() })
+                m.jobs[0].step = .Removing { until: now + RELEASES_WITHIN }
+                false
+            } else { m.device_done(true) }
+        }
+        .Steady { since, until, next } => {
+            if link.connected && since is .Some(t) && now - t >= KEEPS_CONNECTED { return m.device_done(true) }
+            if now < until {
+                m.jobs[0].step = .Steady { since: if link.connected { .Some(since ?? now) } else { .None }, until, next }
+                return false
+            }
+            match next {
+                .FirstLook => m.first_try(link)
+                .OpenIt => m.open_it(address, 1)
+                .Opened { nth } => m.not_open(address, nth, SUCCESS)
+            }
+        }
+        .Opening { .. } => false
+        .Resting { until, nth } => if now < until { false } else { m.open_it(address, nth) }
+        .Forgotten { until } => if now < until { false } else { m.pair_it(address) }
+        .Pairing { call, until, linked, extended, result } => {
+            if result is .Some(r) && r != SUCCESS {
+                m.note("$address: pairing failed ($r)")
+                return m.device_done(false)
+            }
+            if result is .Some(_) && link.paired {
+                m.jobs[0].new_pairing = true
+                return m.connect(address, link)
+            }
+            // Calling a sleeping keyboard can use up most of the time, so once it's there, pairing gets time of its own.
+            let more = !extended && (linked || link.connected)
+            let ends = if more { std.num.max(until, now + LINKED_PAIRS_WITHIN) } else { until }
+            if now >= ends {
+                m.out.push(.StopPairing { call })
+                m.note("$address: pairing took too long")
+                return m.device_done(false)
+            }
+            m.jobs[0].step = .Pairing { call, until: ends, linked, extended: extended || more, result }
+            false
+        }
+        .Removing { until } => if !link.paired && !link.connected { m.device_done(true) } else if now < until { false } else {
+            m.note("$address: still here after ${RELEASES_WITHIN / 1000} s: paired=${link.paired}, connected=${link.connected}")
+            m.device_done(false)
+        }
+    }
+}
+
+priv fn Mac.device_done(mut m: Mac, ok: bool) -> bool {
+    m.jobs[0].ok = m.jobs[0].ok && ok
+    m.jobs[0].at += 1
+    m.jobs[0].step = .Look
+    m.jobs[0].new_pairing = false
+    if m.jobs[0].at >= m.jobs[0].devices.len() {
+        let job = m.jobs.remove(0) ?? return true
+        m.ended(job.why, job.ok)
+    }
+    true
+}
+
+priv fn Mac.steady(mut m: Mac, next: Next) -> bool {
+    m.jobs[0].step = .Steady { since: .None, until: m.now + CONNECTS_WITHIN, next }
+    true
+}
+
+priv fn Mac.first_try(mut m: Mac, link: Link) -> bool {
+    if link.paired { m.connect(link.address, link) } else { m.pair_it(link.address) }
+}
+
+priv fn Mac.connect(mut m: Mac, address: str, link: Link) -> bool {
+    if link.connected { m.steady(.OpenIt) } else { m.open_it(address, 1) }
+}
+
+priv fn Mac.open_it(mut m: Mac, address: str, nth: u64) -> bool {
+    let call = m.id()
+    m.open = .Some(OpenCall { call, lost: m.now + OPEN_LOST })
+    m.jobs[0].step = .Opening { nth }
+    m.out.push(.Open { call, address: address.clone() })
+    false
+}
+
+/// The connection didn't come about, or didn't hold.
+priv fn Mac.not_open(mut m: Mac, address: str, nth: u64, result: i32) -> bool {
+    if nth < 2 {
+        m.jobs[0].step = .Resting { until: m.now + CONNECT_AGAIN, nth: nth + 1 }
+        return false
+    }
+    if result == SUCCESS || result == TIMEOUT || m.jobs[0].new_pairing {
+        m.note("$address: not there; keeping the pairing")
+        return m.device_done(false)
+    }
+    m.note("$address: refuses our pairing ($result); making a new one")
+    m.out.push(.Forget { address: address.clone() })
+    m.jobs[0].step = .Forgotten { until: m.now + FORGETS }
+    false
+}
+
+priv fn Mac.pair_it(mut m: Mac, address: str) -> bool {
+    let call = m.id()
+    m.jobs[0].step = .Pairing { call, until: m.now + PAIRS_WITHIN, linked: false, extended: false, result: .None }
+    m.out.push(.Pair { call, address: address.clone() })
+    false
+}
+
+fn Mac.opened(mut m: Mac, call: u32, result: i32, _see: Sight) {
+    let .Some(o) = m.open else { return }
+    if o.call != call { return }
+    m.open = .None
+    if m.jobs.is_empty() { return }
+    // A newer job hasn't started yet, so this answer isn't for it.
+    let .Opening { nth } = m.jobs[0].step else { return }
+    let address = m.jobs[0].devices[m.jobs[0].at].clone()
+    m.note("$address: connecting, try $nth: $result")
+    let _ = if result == SUCCESS { m.steady(.Opened { nth }) } else { m.not_open(address, nth, result) }
+}
+
+fn Mac.pair_linked(mut m: Mac, id: u32) {
+    if m.jobs.is_empty() { return }
+    if m.jobs[0].step is .Pairing { call, until, extended, result, .. } && call == id {
+        m.jobs[0].step = .Pairing { call, until, linked: true, extended, result }
+    }
+}
+
+fn Mac.pair_ended(mut m: Mac, id: u32, answer: i32) {
+    if m.jobs.is_empty() { return }
+    if m.jobs[0].step is .Pairing { call, until, linked, extended, .. } && call == id {
+        m.jobs[0].step = .Pairing { call, until, linked, extended, result: .Some(answer) }
+    }
+}

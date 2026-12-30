@@ -1,0 +1,2 @@
+namespace app
+pub fn nothing() {}
