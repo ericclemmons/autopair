@@ -1,0 +1,150 @@
+/// What the app watches on a real Mac: displays, docks and hubs, sleep and power.
+namespace app
+
+// ── Displays ────────────────────────────────────────────────────────────────
+
+/// The names of the external displays.
+pub fn external_displays() -> Vec<str> needs { Os } {
+    let ids: [u32; 16] = [0; 16]
+    let n: u32 = 0
+    if Kit.online_displays(16, mut ids, mut n) != 0 { return [] }
+    let out: Vec<str> = []
+    for i in 0u64..n.to_u64() { if Kit.is_builtin(ids[i]) == 0 { out.push(screen_name(ids[i])) } }
+    out
+}
+priv fn screen_name(id: u32) -> str needs { Os } {
+    let screens = Kit.screens(Kit.screen_class())
+    for i in 0u64..Kit.count(screens) {
+        let s = Kit.at(screens, i)
+        if Kit.get(Kit.screen_info(s), ns("NSScreenNumber")) is .Some(n) && Kit.u64_value(n) == id.to_u64() { return text(Kit.localized_name(s)) }
+    }
+    "External display"
+}
+@c_fn("ap_displays") pub fn displays_cb(id: u32, flags: u32, h: u64) { provide { Os } { in_ms(1, Kit.plain_block() { displays_moved(h) }) } }
+@c_fn("ap_screens") pub fn screens_cb(this: Obj, cmd: objc.ObjcSel, note: Obj) { provide { Os } { displays_moved(home_of(this)) } }
+priv fn displays_moved(h: u64) needs { Os } {
+    let all = external_displays()
+    let mine = with<bool>(h) { mut a => a.displays = all.clone(); a.real && a.mac.kind == .ExternalDisplay }
+    if mine { log(h, "external displays: ${all.len()}"); tell(h, .TriggerMoved) }
+}
+
+// ── Docks and hubs ──────────────────────────────────────────────────────────
+
+priv fn plugs() -> Vec<(str, autopair.Plug)> { [("IOUSBHostDevice", .Usb), ("IOThunderboltDevice", .Thunderbolt)] }
+
+pub fn attached_hardware() -> Vec<autopair.Hardware> needs { Os } {
+    let out: Vec<autopair.Hardware> = []
+    for (class, plug) in plugs() {
+        let found: u32 = 0
+        provide { std.mem.Arena } { let _ = Kit.services(0, Kit.matching(std.ffi.CStr.from_str(class) ?? c"IOUSBHostDevice"), mut found) }
+        if found == 0 { continue }
+        loop {
+            let s = Kit.next_service(found)
+            if s == 0 { break }
+            if identify(s, plug) is .Some(one) { out.push(one) }
+            let _ = Kit.drop_service(s)
+        }
+        let _ = Kit.drop_service(found)
+    }
+    out
+}
+priv fn identify(s: u32, plug: autopair.Plug) -> Option<autopair.Hardware> needs { Os } {
+    let raw: [u8; 128] = [0; 128]
+    let _ = Kit.service_name(s, mut raw)
+    let end: u64 = 0
+    while end < 128 && raw[end] != 0 { end += 1 }
+    let fallback = std.text.from_utf8_slice(raw[0..end]) ?? ""
+    let name = words(s, ["USB Product Name", "kUSBProductString", "Device Name", "device-name"]) ?? fallback
+    if name.is_empty() { return .None }
+    .Some(autopair.Hardware {
+        plug, name
+        vendor: number(s, ["idVendor", "vendor-id"]), product: number(s, ["idProduct", "device-id"])
+        vendor_name: words(s, ["USB Vendor Name", "kUSBVendorString", "Vendor Name", "vendor-name"]) ?? ""
+        serial: words(s, ["USB Serial Number", "kUSBSerialNumberString", "Serial Number"])
+    })
+}
+priv fn first_property(s: u32, keys: Vec<str>) -> Option<Obj> needs { Os } {
+    for k in keys { if Kit.property(s, ns(k), 0, 0) is .Some(v) { return .Some(Kit.autorelease(v)) } }
+    .None
+}
+priv fn words(s: u32, keys: Vec<str>) -> Option<str> needs { Os } {
+    let t = text(first_property(s, keys))
+    if t.is_empty() { .None } else { .Some(t) }
+}
+priv fn number(s: u32, keys: Vec<str>) -> Option<i64> needs { Os } {
+    let .Some(v) = first_property(s, keys) else { return .None }
+    if Kit.is_kind(v, Kit.number_class()) { .Some(Kit.u64_value(v).to_i64()) } else { .None }
+}
+
+pub fn watch_hardware(h: u64) needs { Os } {
+    let port = Kit.notification_port(0)
+    if port == 0 { return }
+    Kit.notify_on(port, Kit.main_queue())
+    for (class, _) in plugs() {
+        for kind in [c"IOServiceFirstMatch", c"IOServiceTerminate"] {
+            let found: u32 = 0
+            provide { std.mem.Arena } { let _ = Kit.on_service(port, kind, Kit.matching(std.ffi.CStr.from_str(class) ?? c"IOUSBHostDevice"), Calls.hardware(), h, mut found) }
+            // macOS only tells about the next one once the last ones were taken.
+            drain(found)
+        }
+    }
+}
+priv fn drain(found: u32) needs { Os } {
+    if found == 0 { return }
+    loop { let s = Kit.next_service(found); if s == 0 { break }; let _ = Kit.drop_service(s) }
+}
+@c_fn("ap_hardware") pub fn hardware_cb(h: u64, found: u32) {
+    provide { Os } {
+        drain(found)
+        let all = attached_hardware()
+        let mine = with<bool>(h) { mut a =>
+            a.attached = all.clone()
+            a.looks_until = now() + 2000
+            a.real && a.mac.kind == .ConnectedHardware
+        }
+        if mine { tell(h, .TriggerMoved) }
+    }
+}
+
+// ── Sleep and power ─────────────────────────────────────────────────────────
+
+pub fn external_power() -> Option<bool> needs { Os } {
+    let .Some(info) = Kit.power_sources() else { return .None }
+    let kind = text(Kit.power_source(info))
+    Kit.drop(info)
+    if kind.is_empty() { .None } else { .Some(kind == "AC Power") }
+}
+pub fn watch_power(h: u64) needs { Os } {
+    let port: u64 = 0
+    let notifier: u32 = 0
+    let root = Kit.on_power(h, mut port, Calls.power(), mut notifier)
+    if root == 0 { log(h, "sleep: macOS doesn't tell us when it sleeps"); return }
+    Kit.notify_on(port, Kit.main_queue())
+    with<()>(h) { mut a => a.power_root = root }
+}
+@c_fn("ap_power") pub fn power_cb(h: u64, service: u32, message: u32, token: i64) {
+    provide { Os } {
+        let (root, real) = with<(u32, bool)>(h) { mut a => (a.power_root, a.real) }
+        match message {
+            0xe0000270 => { let _ = Kit.allow_power_change(root, token) }
+            0xe0000280 => if real {
+                with<()>(h) { mut a => a.sleep_token = .Some(token) }
+                log(h, "sleep: macOS wants to sleep")
+                tell(h, .WillSleep)
+            } else { let _ = Kit.allow_power_change(root, token) }
+            0xe0000300 => if real {
+                let displays = external_displays()
+                let hardware = attached_hardware()
+                with<()>(h) { mut a => a.displays = displays.clone(); a.attached = hardware.clone() }
+                log(h, "sleep: awake")
+                tell(h, .Woke)
+            }
+            _ => {}
+        }
+    }
+}
+pub fn allow_sleep(h: u64) needs { Os } {
+    let (root, token) = with<(u32, Option<i64>)>(h) { mut a => let t = a.sleep_token; a.sleep_token = .None; (a.power_root, t) }
+    log(h, "sleep: go ahead")
+    if token is .Some(t) { let _ = Kit.allow_power_change(root, t) }
+}

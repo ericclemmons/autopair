@@ -1,0 +1,235 @@
+/// Bluetooth, twice: the real one through IOBluetooth, and a pretend one where a "device" is a file on this Mac's disk
+/// that says which pretend Mac it is connected to. `core/radio.blood` drives both the same way.
+namespace app
+
+pub struct Known { pub address: str, pub name: str, pub major: u32, pub minor: u32, pub paired: bool, pub connected: bool }
+
+pub extern service Blue {
+    @objc_class("IOBluetoothDevice") fn device_class() -> objc.ObjcClass
+    @objc_class("IOBluetoothDevicePair") fn pair_class() -> objc.ObjcClass
+    @objc("pairedDevices") fn paired_devices(c: objc.ObjcClass) -> Option<Obj>
+    @objc("deviceWithAddressString:") fn device(c: objc.ObjcClass, address: Obj) -> Option<Obj>
+    @objc("addressString") fn address(d: Obj) -> Option<Obj>
+    @objc("name") fn name(d: Obj) -> Option<Obj>
+    @objc("isPaired") fn is_paired(d: Obj) -> bool
+    @objc("isConnected") fn is_connected(d: Obj) -> bool
+    @objc("deviceClassMajor") fn major(d: Obj) -> u32
+    @objc("deviceClassMinor") fn minor(d: Obj) -> u32
+    @objc("openConnection:withPageTimeout:authenticationRequired:") fn open(d: Obj, target: Obj, timeout: u16, authenticate: bool) -> i32
+    @objc("remove") fn remove(d: Obj)
+    @objc("registerForConnectNotifications:selector:") fn on_connect(c: objc.ObjcClass, observer: Obj, s: objc.ObjcSel) -> Option<Obj>
+    @objc("registerForDisconnectNotification:selector:") fn on_disconnect(d: Obj, observer: Obj, s: objc.ObjcSel) -> Option<Obj>
+    @objc("pairWithDevice:") fn pair_with(c: objc.ObjcClass, d: Obj) -> Option<Obj>
+    @objc("start") fn start(p: Obj) -> i32
+    @objc("stop") fn stop(p: Obj)
+    @objc("replyUserConfirmation:") fn confirm(p: Obj, yes: bool)
+    @objc("replyPINCode:PINCode:") fn reply_pin(p: Obj, n: u64, @ptr mut pin: [u8])
+}
+/// kIOReturnError, for what never started.
+pub const FAILED: i32 = -536870212
+
+// ── What core asks for ──────────────────────────────────────────────────────
+
+pub fn open(h: u64, call: u32, address: str) needs { Os } {
+    if !is_real(h) { deed(h, 700, .OpenEnds { call, address: address.clone() }); return }
+    let .Some(d) = Blue.device(Blue.device_class(), ns(address)) else { later(h, call, FAILED); return }
+    // One object per call, so a late answer can't pass for the answer to a newer call.
+    let listener = Kit.autorelease(Kit.new(delegate_class()))
+    mark(listener, h)
+    mark_call(listener, call)
+    let _ = Kit.keep(listener)
+    let started = Blue.open(d, listener, 0x0800, false)
+    if started != autopair.SUCCESS { later(h, call, started) }
+}
+priv fn later(h: u64, call: u32, result: i32) needs { Os } { in_ms(1, Kit.plain_block() { tell(h, .Opened { call, result }) }) }
+
+pub fn pair_device(h: u64, call: u32, address: str) needs { Os } {
+    if !is_real(h) {
+        deed(h, 600, .PairLinks { call, address: address.clone() })
+        deed(h, 1500, .PairEnds { call, address: address.clone() })
+        return
+    }
+    let result = FAILED
+    if Blue.device(Blue.device_class(), ns(address)) is .Some(d) && Blue.pair_with(Blue.pair_class(), d) is .Some(p) {
+        let pairer = Kit.keep(p)
+        let me = with<Obj>(h) { mut a => a.pairing = .Some(Pairing { call, pairer }); a.delegate }
+        Kit.set_delegate(pairer, .Some(me))
+        result = Blue.start(pairer)
+    }
+    if result != autopair.SUCCESS { in_ms(1, Kit.plain_block() { pairing_ended(h, call, result) }) }
+}
+pub fn stop_pairing(h: u64, call: u32) needs { Os } {
+    if !is_real(h) { with<()>(h) { mut a => a.pretend.deeds.retain({ d => !(d.what is .PairLinks { call: c, .. } && c == call) && !(d.what is .PairEnds { call: c, .. } && c == call) }) }; return }
+    if take_pairing(h, call) is .Some(p) {
+        Kit.set_delegate(p, .None)
+        Blue.stop(p)
+        Kit.drop(p)
+    }
+}
+priv fn take_pairing(h: u64, call: u32) -> Option<Obj> {
+    with<Option<Obj>>(h) { mut a =>
+        let .Some(p) = a.pairing else { return .None }
+        if p.call != call { return .None }
+        a.pairing = .None
+        .Some(p.pairer)
+    }
+}
+priv fn pairing_ended(h: u64, call: u32, result: i32) needs { Os } {
+    if take_pairing(h, call) is .Some(p) { Kit.set_delegate(p, .None); let _ = Kit.autorelease(p) }
+    tell(h, .PairEnded { call, result })
+}
+
+pub fn forget_device(h: u64, address: str) needs { Os } {
+    if !is_real(h) { deed(h, 300, .Forgotten { address: address.clone() }); return }
+    // `remove` is private, as in the Swift app: macOS has no public way to drop a pairing.
+    if Blue.device(Blue.device_class(), ns(address)) is .Some(d) && Kit.responds(d, sel(c"remove")) { Blue.remove(d) }
+    else { log(h, "Bluetooth: macOS can't remove the pairing of $address") }
+}
+
+// ── What core sees ──────────────────────────────────────────────────────────
+
+pub fn is_real(h: u64) -> bool { with<bool>(h) { mut a => a.real } }
+
+pub fn App.link(a: App, address: str) -> autopair.Link needs { Os } {
+    if !a.real { return autopair.Link { address: address.clone(), paired: a.pretend.paired.contains(address), connected: a.pretend_owner(address) == a.profile } }
+    let .Some(d) = Blue.device(Blue.device_class(), ns(address)) else { return autopair.Link { address: address.clone(), paired: false, connected: false } }
+    autopair.Link { address: address.clone(), paired: Blue.is_paired(d), connected: Blue.is_connected(d) }
+}
+/// The devices this Mac could hand off: keyboards, mice, trackpads and headphones it is paired with.
+pub fn App.known(a: App) -> Vec<Known> needs { Os } {
+    if !a.real { return [Known { address: p.address.clone(), name: p.name.clone(), major: 5, minor: p.minor, paired: a.link(p.address).paired, connected: a.link(p.address).connected } for p in pretend_devices()] }
+    let out: Vec<Known> = []
+    let .Some(all) = Blue.paired_devices(Blue.device_class()) else { return out }
+    for i in 0u64..Kit.count(all) {
+        let d = Kit.at(all, i)
+        let major = Blue.major(d)
+        if major != 5 && major != 4 { continue }
+        let address = text(Blue.address(d))
+        let name = text(Blue.name(d))
+        out.push(Known { address: address.clone(), name: if name.is_empty() { address } else { name }, major, minor: Blue.minor(d), paired: true, connected: Blue.is_connected(d) })
+    }
+    out
+}
+
+/// macOS tells about new connections, and about the loss of each one we ask for.
+pub fn watch_bluetooth(h: u64) needs { Os } {
+    let me = with<Obj>(h) { mut a => a.delegate }
+    let _ = Blue.on_connect(Blue.device_class(), me, sel(c"linkUp:device:"))
+    let .Some(all) = Blue.paired_devices(Blue.device_class()) else { return }
+    for i in 0u64..Kit.count(all) { let d = Kit.at(all, i); if Blue.is_connected(d) { let _ = Blue.on_disconnect(d, me, sel(c"linkDown:device:")) } }
+}
+
+@c_fn("ap_link_up") pub fn link_up(this: Obj, cmd: objc.ObjcSel, note: Obj, device: Option<Obj>) {
+    provide { Os } {
+        if device is .Some(d) { let _ = Blue.on_disconnect(d, this, sel(c"linkDown:device:")) }
+        links_moved(home_of(this))
+    }
+}
+@c_fn("ap_link_down") pub fn link_down(this: Obj, cmd: objc.ObjcSel, note: Obj, device: Option<Obj>) { provide { Os } { links_moved(home_of(this)) } }
+priv fn links_moved(h: u64) needs { Os } { if is_real(h) { tell(h, .LinksMoved) } }
+
+@c_fn("ap_opened") pub fn opened(this: Obj, cmd: objc.ObjcSel, device: Obj, status: i32) {
+    provide { Os } {
+        let _ = Kit.autorelease(this)
+        tell(home_of(this), .Opened { call: call_of(this), result: status })
+    }
+}
+priv fn pairing_of(this: Obj, sender: Obj) -> Option<u32> needs { Os } {
+    with<Option<u32>>(home_of(this)) { mut a => if a.pairing is .Some(p) && p.pairer == sender { .Some(p.call) } else { .None } }
+}
+@c_fn("ap_pair_linked") pub fn pair_linked(this: Obj, cmd: objc.ObjcSel, sender: Obj) {
+    provide { Os } { if pairing_of(this, sender) is .Some(call) { tell(home_of(this), .PairLinked { call }) } }
+}
+@c_fn("ap_pair_confirm") pub fn pair_confirm(this: Obj, cmd: objc.ObjcSel, sender: Obj, number: i32) { provide { Os } { Blue.confirm(sender, true) } }
+@c_fn("ap_pair_pin") pub fn pair_pin(this: Obj, cmd: objc.ObjcSel, sender: Obj) {
+    provide { Os } {
+        let pin: [u8; 16] = [0; 16]
+        Blue.reply_pin(sender, 0, mut pin)
+    }
+}
+@c_fn("ap_pair_ended") pub fn pair_ended(this: Obj, cmd: objc.ObjcSel, sender: Obj, result: i32) {
+    provide { Os } { if pairing_of(this, sender) is .Some(call) { pairing_ended(home_of(this), call, result) } }
+}
+
+// ── The pretend radio ───────────────────────────────────────────────────────
+
+pub enum What { OpenEnds { call: u32, address: str }, PairLinks { call: u32, address: str }, PairEnds { call: u32, address: str }, Forgotten { address: str } }
+pub struct Deed { pub at: u64, pub what: What }
+/// A Mac with a display, a dock, a charger and a radio, none of them real.
+pub struct Pretend { pub display: bool, pub dock: bool, pub power: Option<bool>, pub paired: Vec<str>, pub deeds: Vec<Deed> }
+pub struct PretendDevice { pub address: str, pub name: str, pub minor: u32 }
+
+pub fn pretend_devices() -> Vec<PretendDevice> {
+    [
+        PretendDevice { address: "00-00-00-00-00-01", name: "Pretend Keyboard", minor: 0x10 }
+        PretendDevice { address: "00-00-00-00-00-02", name: "Pretend Trackpad", minor: 0x20 }
+        PretendDevice { address: "00-00-00-00-00-03", name: "Pretend Mouse", minor: 0x20 }
+    ]
+}
+pub fn Pretend.next(p: Pretend) -> Option<u64> {
+    let first: Option<u64> = .None
+    for d in p.deeds { if first is .Some(t) && t <= d.at { continue }; first = .Some(d.at) }
+    first
+}
+pub fn Pretend.plugged_in(p: Pretend) -> Vec<autopair.Hardware> {
+    if !p.dock { return [] }
+    [autopair.Hardware { plug: .Thunderbolt, vendor: .Some(1), product: .Some(1), vendor_name: "Pretend", name: "Pretend Dock", serial: .None }]
+}
+priv fn deed(h: u64, ms: u64, move what: What) needs { Os } {
+    let at = now() + ms
+    let a = std.hot.box_take<App>(h)
+    a.pretend.deeds.push(Deed { at, what })
+    std.hot.box_put<App>(h, move a)
+}
+priv fn App.desk(a: App, address: str) -> str { "${a.root}/pretend devices/$address" }
+/// Which pretend Mac the device is connected to; "" if it is with nobody.
+pub fn App.pretend_owner(a: App, address: str) -> str needs { Os } { std.sys.Fs.read_text(a.desk(address)) ?? "" }
+priv fn App.give(a: App, address: str, to: str) needs { Os } {
+    try { std.sys.Fs.write_atomic(a.desk(address), std.bytes.of_str(to))? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("couldn't move the pretend $address") }
+}
+/// The first pretend Mac that starts has the devices.
+pub fn App.set_desk(mut a: App) needs { Os } {
+    for d in pretend_devices() {
+        if std.sys.Fs.exists(a.desk(d.address)) ?? true { continue }
+        a.give(d.address, a.profile)
+        a.pretend.paired.push(d.address.clone())
+    }
+}
+
+pub fn pretend_due(h: u64) needs { Os } {
+    let t = now()
+    let events = with<Vec<autopair.Event>>(h) { mut a =>
+        let out: Vec<autopair.Event> = []
+        let later: Vec<Deed> = []
+        for d in std.mem.take(mut a.pretend.deeds) {
+            if d.at > t { later.push(Deed { at: d.at, what: d.what.clone() }); continue }
+            match d.what {
+                // A keyboard that is busy with another Mac doesn't answer. One that was let go refuses an old pairing.
+                .OpenEnds { call, address } => {
+                    let owner = a.pretend_owner(address)
+                    out.push(.Opened { call, result: if owner == a.profile { autopair.SUCCESS } else if owner.is_empty() { FAILED } else { autopair.TIMEOUT } })
+                }
+                .PairLinks { call, address } => { let owner = a.pretend_owner(address); if owner.is_empty() || owner == a.profile { out.push(.PairLinked { call }) } }
+                .PairEnds { call, address } => {
+                    let owner = a.pretend_owner(address)
+                    if owner.is_empty() || owner == a.profile {
+                        a.give(address, a.profile)
+                        if !a.pretend.paired.contains(address) { a.pretend.paired.push(address.clone()) }
+                        out.push(.PairEnded { call, result: autopair.SUCCESS })
+                        out.push(.LinksMoved)
+                    }
+                }
+                .Forgotten { address } => {
+                    a.pretend.paired.retain({ x => x != address })
+                    if a.pretend_owner(address) == a.profile { a.give(address, "") }
+                    out.push(.LinksMoved)
+                }
+            }
+        }
+        a.pretend.deeds = later
+        out
+    }
+    if events.is_empty() { return }
+    save(h)
+    while (try events.remove(0)).ok() is .Some(e) { tell(h, e) }
+}

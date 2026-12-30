@@ -1,0 +1,464 @@
+/// The menu and its alerts. Every item carries a command, a short text like `retry` or `toggle:<address>`; `run` does it.
+namespace app
+
+pub extern service Calls {
+    @c_symbol("ap_act") fn act() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_menu") fn menu() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_highlight") fn highlight() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Option<Obj>) -> ()>
+    @c_symbol("ap_say") fn say() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_row") fn row() -> std.ffi.CFn<fn(Obj, objc.ObjcSel) -> ()>
+    @c_symbol("ap_row_up") fn row_up() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_screens") fn screens() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_link_up") fn link_up() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Option<Obj>) -> ()>
+    @c_symbol("ap_link_down") fn link_down() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Option<Obj>) -> ()>
+    @c_symbol("ap_opened") fn opened() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, i32) -> ()>
+    @c_symbol("ap_pair_linked") fn pair_linked() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_pair_confirm") fn pair_confirm() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, i32) -> ()>
+    @c_symbol("ap_pair_pin") fn pair_pin() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_pair_ended") fn pair_ended() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, i32) -> ()>
+    @c_symbol("ap_displays") fn displays() -> std.ffi.CFn<fn(u32, u32, u64) -> ()>
+    @c_symbol("ap_hardware") fn hardware() -> std.ffi.CFn<fn(u64, u32) -> ()>
+    @c_symbol("ap_power") fn power() -> std.ffi.CFn<fn(u64, u32, u32, i64) -> ()>
+    @c_symbol("ap_listen") fn listen() -> std.ffi.CFn<fn(u64) -> ()>
+    fn method0(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+}
+
+/// Everything macOS calls by name, on one class of ours. Blood's own ClassBuilder can't be used from outside its repository (0.0.26).
+pub fn make_classes() needs { Os } {
+    let c = Kit.new_class(Kit.object_class(), c"AutoPairBloodDelegate", 0)
+    let one = c"v@:@"
+    let two = c"v@:@@"
+    let int = c"v@:@i"
+    let ok = Kit.method(c, sel(c"act:"), Calls.act(), one)
+        && Kit.method(c, sel(c"menuNeedsUpdate:"), Calls.menu(), one)
+        && Kit.method2(c, sel(c"menu:willHighlightItem:"), Calls.highlight(), two)
+        && Kit.method(c, sel(c"say:"), Calls.say(), one)
+        && Kit.method(c, sel(c"screensMoved:"), Calls.screens(), one)
+        && Kit.method2(c, sel(c"linkUp:device:"), Calls.link_up(), two)
+        && Kit.method2(c, sel(c"linkDown:device:"), Calls.link_down(), two)
+        && Kit.method_i(c, sel(c"connectionComplete:status:"), Calls.opened(), int)
+        && Kit.method(c, sel(c"devicePairingConnected:"), Calls.pair_linked(), one)
+        && Kit.method_i(c, sel(c"devicePairingUserConfirmationRequest:numericValue:"), Calls.pair_confirm(), c"v@:@I")
+        && Kit.method(c, sel(c"devicePairingPINCodeRequest:"), Calls.pair_pin(), one)
+        && Kit.method_i(c, sel(c"devicePairingFinished:error:"), Calls.pair_ended(), int)
+    assert ok
+    Kit.register_class(c)
+    let row = Kit.new_class(Kit.view_class(), c"AutoPairBloodRow", 0)
+    let drawn = Calls.method0(row, sel(c"drawRect:"), Calls.row(), c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}") && Kit.method(row, sel(c"mouseUp:"), Calls.row_up(), one)
+    assert drawn
+    Kit.register_class(row)
+}
+priv fn our_class(name: std.ffi.CStr) -> objc.ObjcClass needs { Os } { objc.Runtime.get_class(name) ?? Kit.object_class() }
+pub fn delegate_class() -> objc.ObjcClass needs { Os } { our_class(c"AutoPairBloodDelegate") }
+
+// ── The icon ────────────────────────────────────────────────────────────────
+
+/// A drop, not the installed app's link, so the two can be told apart.
+pub fn show_status(h: u64) needs { Os } {
+    let (icon, words, was) = with<(Obj, str, str)>(h) { mut a =>
+        let trouble = a.mac.unreachable && a.mac.phase != .Owned
+        let line = "${if trouble { "!" } else { " " }}AutoPair Blood${if a.real { "" } else { " (pretending)" }}: ${a.status()}"
+        (a.icon, line.clone(), std.mem.replace(mut a.shown, line))
+    }
+    if words == was { return }
+    let .Some(button) = Kit.button(icon) else { return }
+    let name = if words[0..1] == "!" { "exclamationmark.circle.fill" } else { "drop.circle.fill" }
+    Kit.set_image(button, Kit.symbol(Kit.image_class(), ns(name), .Some(ns("AutoPair Blood"))))
+    Kit.set_tooltip(button, ns(words[1..]))
+    log(h, "status: ${words[1..]}")
+}
+
+// ── The menu ────────────────────────────────────────────────────────────────
+
+@c_fn("ap_menu") pub fn menu_cb(this: Obj, cmd: objc.ObjcSel, menu: Obj) { provide { Os } { fill(home_of(this), menu) } }
+
+priv struct Row { address: str }
+priv fn item(title: str, command: str, h: u64) -> Obj needs { Os } {
+    let i = Kit.autorelease(Kit.item_init(Kit.alloc(Kit.item_class()), ns(title), if command.is_empty() { .None } else { .Some(sel(c"act:")) }, ns("")))
+    if command.is_empty() { Kit.set_enabled(i, false); return i }
+    Kit.set_represented(i, ns(command))
+    Kit.set_target(i, with<Obj>(h) { mut a => a.delegate })
+    i
+}
+priv fn line(menu: Obj) needs { Os } { Kit.add_item(menu, Kit.separator(Kit.item_class())) }
+priv fn new_menu() -> Obj needs { Os } { Kit.autorelease(Kit.new(Kit.menu_class())) }
+priv fn folder(title: str, inside: Obj) -> Obj needs { Os } {
+    let i = Kit.autorelease(Kit.item_init(Kit.alloc(Kit.item_class()), ns(title), .None, ns("")))
+    Kit.set_submenu(i, inside)
+    i
+}
+priv fn tick(i: Obj, on: bool) -> Obj needs { Os } { Kit.set_state(i, if on { 1 } else { 0 }); i }
+
+/// Notes which of the selected devices are here, for "last seen".
+pub fn App.refresh_saved(mut a: App) -> bool needs { Os } {
+    let changed = false
+    let at = wall()
+    for k in a.known() {
+        for s in mut a.saved {
+            if s.address != k.address || !k.paired { continue }
+            if s.seen_at is .Some(t) && at - t < 60 { continue }
+            s.seen_at = .Some(at)
+            s.name = k.name.clone()
+            changed = true
+        }
+    }
+    changed
+}
+
+pub fn fill(h: u64, menu: Obj) needs { Os } {
+    if (with<bool>(h) { mut a => a.refresh_saved() }) { save(h) }
+    Kit.clear(menu)
+    let status = with<str>(h) { mut a => a.status() }
+    Kit.add_item(menu, item("AutoPair Blood: $status", "", h))
+    line(menu)
+
+    let saved = with<Vec<str>>(h) { mut a => [s.address.clone() for s in a.saved] }
+    if saved.is_empty() { Kit.add_item(menu, item("No devices selected", "", h)) }
+    for address in saved { Kit.add_item(menu, device_item(h, address, true)) }
+    let others = with<Vec<str>>(h) { mut a => [k.address.clone() for k in a.known() if !a.saved.any({ s => s.address == k.address })] }
+    if !others.is_empty() {
+        line(menu)
+        let more = new_menu()
+        for address in others { Kit.add_item(more, device_item(h, address, false)) }
+        Kit.add_item(menu, folder("More Devices...", more))
+    }
+    line(menu)
+    Kit.add_item(menu, folder("Ownership Trigger", trigger_menu(h)))
+    Kit.add_item(menu, folder("Trusted Computers", computers_menu(h)))
+    if !saved.is_empty() { Kit.add_item(menu, item("Retry Handoff", "retry", h)) }
+    line(menu)
+    if is_real(h) { Kit.add_item(menu, item("Go Back to Pretending", "mode:pretend", h)) }
+    else {
+        let m = new_menu()
+        let (display, dock, power) = with<(bool, bool, Option<bool>)>(h) { mut a => (a.pretend.display, a.pretend.dock, a.pretend.power) }
+        Kit.add_item(m, tick(item("Pretend Display Attached", if display { "display:off" } else { "display:on" }, h), display))
+        Kit.add_item(m, tick(item("Pretend Dock Attached", if dock { "dock:off" } else { "dock:on" }, h), dock))
+        Kit.add_item(m, tick(item("Charger Attached", if power == .Some(true) { "power:battery" } else { "power:ac" }, h), power == .Some(true)))
+        line(m)
+        Kit.add_item(m, item("Close the Lid", "sleep", h))
+        Kit.add_item(m, item("Open the Lid", "wake", h))
+        line(m)
+        Kit.add_item(m, item("Use Real Bluetooth…", "ask-real", h))
+        Kit.add_item(menu, folder("Pretending", m))
+    }
+    Kit.add_item(menu, item("Collect Diagnostics from All Macs…", "diagnostics", h))
+    let quit = item("Quit", "quit", h)
+    let version = text(Kit.info(Kit.bundle(Kit.bundle_class()), ns("CFBundleShortVersionString")))
+    let title = Kit.autorelease(Kit.attributed_init(Kit.alloc(Kit.attributed_class()), ns("Quit"), .None))
+    Kit.attributed_append(title, Kit.autorelease(Kit.attributed_init(Kit.alloc(Kit.attributed_class()), ns("  v$version"), .Some(looks(11.0, Kit.secondary_color(Kit.color_class()))))))
+    Kit.set_attributed_title(quit, title)
+    Kit.add_item(menu, quit)
+}
+
+priv fn trigger_menu(h: u64) -> Obj needs { Os } {
+    let (kind, chosen, all) = with<(autopair.TriggerKind, Option<autopair.Hardware>, Vec<autopair.Hardware>)>(h) { mut a =>
+        if a.real { a.attached = attached_hardware() }
+        (a.mac.kind, a.hardware.clone(), a.plugged_in())
+    }
+    let m = new_menu()
+    Kit.add_item(m, tick(item("External Display", "trigger:display", h), kind == .ExternalDisplay))
+    let by_dock = kind == .ConnectedHardware
+    let list = new_menu()
+    let offers = autopair.choices(all)
+    if chosen is .Some(c) && !offers.any({ o => c.matches(o) }) {
+        Kit.add_item(list, tick(item("${c.title()} — Disconnected", "", h), by_dock))
+        line(list)
+    }
+    if offers.is_empty() { Kit.add_item(list, item("No external hardware found", "", h)) }
+    for o in offers {
+        let on = by_dock && (if chosen is .Some(c) { c.matches(o) } else { false })
+        Kit.add_item(list, tick(item(o.title(), "hardware:${std.json.encode(o)}", h), on))
+    }
+    Kit.add_item(m, tick(folder("Connected Hardware", list), by_dock))
+    m
+}
+priv fn computers_menu(h: u64) -> Obj needs { Os } {
+    let (me, trusted, found) = with<(str, Vec<autopair.Computer>, Vec<autopair.Computer>)>(h) { mut a =>
+        (
+            a.trust.me.name.clone(),
+            [autopair.Computer { id: t.id.clone(), name: t.name.clone() } for t in a.trust.trusted],
+            [autopair.Computer { id: f.id.clone(), name: f.name.clone() } for f in a.net.found if a.trust.find(f.id).is_none()],
+        )
+    }
+    let m = new_menu()
+    Kit.add_item(m, item("This Mac: $me", "", h))
+    line(m)
+    if trusted.is_empty() { Kit.add_item(m, item("No trusted computers", "", h)) }
+    for t in trusted {
+        let inside = new_menu()
+        Kit.add_item(inside, item("Forget Computer", "forget:${t.id}", h))
+        Kit.add_item(m, tick(folder(t.name, inside), true))
+    }
+    line(m)
+    let add = new_menu()
+    if found.is_empty() { Kit.add_item(add, item("No unpaired Macs found", "", h)) }
+    for f in found { Kit.add_item(add, item(f.name, "ask-code:${f.id}", h)) }
+    Kit.add_item(m, folder("Pair Another Mac", add))
+    Kit.add_item(m, item("Show Pairing Code…", "code", h))
+    m
+}
+
+/// The whole menu as text, for looking at it from outside.
+pub fn outline(menu: Obj, depth: u64) -> str needs { Os } {
+    let out = ""
+    let all = Kit.items(menu)
+    for i in 0u64..Kit.count(all) {
+        let x = Kit.at(all, i)
+        let pad = ["  " for _ in 0u64..depth]
+        let mark = if Kit.state(x) == 1 { "✓ " } else { "" }
+        out = "$out${std.text.join(pad, "")}${if Kit.is_separator(x) { "──" } else { "$mark${text(.Some(Kit.title(x)))}${if Kit.is_enabled(x) { "" } else { " (off)" }}" }}\n"
+        if Kit.submenu(x) is .Some(inside) { out = "$out${outline(inside, depth + 1)}" }
+    }
+    out
+}
+
+// ── A device's row ──────────────────────────────────────────────────────────
+
+priv fn device_item(h: u64, address: str, detail: bool) -> Obj needs { Os } {
+    let i = item(with<str>(h) { mut a => a.name_of(address) }, "toggle:$address", h)
+    let v = Kit.autorelease(Kit.init_frame(Kit.alloc(our_class(c"AutoPairBloodRow")), rect(0.0, 0.0, if detail { 280.0 } else { 200.0 }, 36.0)))
+    Kit.set_autoresizing(v, 2)
+    mark(v, h)
+    Kit.set_view(i, v)
+    i
+}
+priv fn App.name_of(a: App, address: str) -> str needs { Os } {
+    for k in a.known() { if k.address == address { return k.name.clone() } }
+    for s in a.saved { if s.address == address { return if s.name.is_empty() { address.clone() } else { s.name.clone() } } }
+    "Unknown Saved Device"
+}
+priv struct Face { name: str, detail: Option<str>, symbol: str, connected: bool }
+priv fn App.face(a: App, address: str) -> Face needs { Os } {
+    let connected = a.link(address).connected
+    let major: u32 = 0
+    let minor: u32 = 0
+    let detail: Option<str> = .None
+    for s in a.saved { if s.address == address { major = s.major; minor = s.minor; detail = .Some(autopair.last_seen(s.seen_at, connected, wall())) } }
+    for k in a.known() { if k.address == address { major = k.major; minor = k.minor } }
+    let name = a.name_of(address)
+    Face { symbol: autopair.symbol(name, major, minor), name, detail, connected }
+}
+priv fn looks(size: f64, color: Obj) -> Obj needs { Os } {
+    let d = Kit.dictionary(Kit.dictionary_class())
+    Kit.put(d, Kit.menu_font(Kit.font_class(), size), ns("NSFont"))
+    Kit.put(d, color, ns("NSColor"))
+    let p = Kit.autorelease(Kit.new(Kit.paragraph_class()))
+    Kit.set_line_break(p, 4)
+    Kit.put(d, p, ns("NSParagraphStyle"))
+    d
+}
+/// The round icon, the name, and when it was last seen, as in the macOS Bluetooth menu.
+@c_fn("ap_row") pub fn row_cb(this: Obj, cmd: objc.ObjcSel) {
+    provide { Os } {
+        let .Some(i) = Kit.enclosing_item(this) else { return }
+        let address = std.text.strip_prefix(text(Kit.represented(i)), "toggle:") ?? ""
+        let f = with<Face>(home_of(this)) { mut a => a.face(address) }
+        let b = Kit.bounds(this)
+        let (w, tall) = (b.size.width, b.size.height)
+        let colors = Kit.color_class()
+        if Kit.is_highlighted(i) {
+            Kit.set_fill(Kit.gray(colors, 0.0, 0.1))
+            Kit.fill(Kit.rounded(Kit.path_class(), rect(6.0, 3.0, w - 12.0, tall - 6.0), 5.0, 5.0))
+        }
+        let circle = rect(16.0, (tall - 26.0) / 2.0, 26.0, 26.0)
+        Kit.set_fill(if f.connected { Kit.accent(colors) } else { Kit.gray(colors, 0.55, 1.0) })
+        Kit.fill(Kit.oval(Kit.path_class(), circle))
+        let white = Kit.array(Kit.array_class())
+        Kit.push(white, Kit.gray(colors, 1.0, 1.0))
+        let style = Kit.symbol_both(Kit.symbol_size(Kit.symbol_class(), 14.0, 0.3), Kit.symbol_colors(Kit.symbol_class(), white))
+        if Kit.symbol(Kit.image_class(), ns(f.symbol), .None) is .Some(plain) && Kit.configured(plain, style) is .Some(s) {
+            let z = Kit.size(s)
+            Kit.draw_image(s, rect(16.0 + (26.0 - z.width) / 2.0, (tall - z.height) / 2.0, z.width, z.height))
+        }
+        let right = w - 16.0
+        if f.detail is .Some(d) {
+            let l = looks(11.0, Kit.secondary_color(colors))
+            let z = Kit.text_size(ns(d), l)
+            right -= z.width
+            Kit.draw_text(ns(d), rect(right, (tall - z.height) / 2.0, z.width + 1.0, z.height), l)
+            right -= 10.0
+        }
+        let l = looks(0.0, Kit.label_color(colors))
+        let z = Kit.text_size(ns(f.name), l)
+        Kit.draw_text(ns(f.name), rect(50.0, (tall - z.height) / 2.0, std.num.max(20.0, right - 50.0), z.height), l)
+    }
+}
+@c_fn("ap_row_up") pub fn row_up_cb(this: Obj, cmd: objc.ObjcSel, event: Obj) {
+    provide { Os } {
+        let .Some(i) = Kit.enclosing_item(this) else { return }
+        let command = text(Kit.represented(i))
+        if Kit.menu_of(i) is .Some(m) { Kit.close_menu(m) }
+        run(home_of(this), command)
+    }
+}
+@c_fn("ap_highlight") pub fn highlight_cb(this: Obj, cmd: objc.ObjcSel, menu: Obj, now: Option<Obj>) {
+    provide { Os } {
+        let all = Kit.items(menu)
+        for i in 0u64..Kit.count(all) { if Kit.view(Kit.at(all, i)) is .Some(v) { Kit.set_needs_display(v, true) } }
+    }
+}
+
+// ── Commands ────────────────────────────────────────────────────────────────
+
+@c_fn("ap_act") pub fn act_cb(this: Obj, cmd: objc.ObjcSel, i: Obj) { provide { Os } { run(home_of(this), text(Kit.represented(i))) } }
+
+pub fn run(h: u64, command: str) needs { Os } {
+    let parts = std.text.splitn(command, ":", 2)
+    let what = if parts.len() > 1 { parts[1].clone() } else { "" }
+    match parts[0] {
+        "toggle" => toggle(h, what)
+        "trigger" => {
+            if (with<bool>(h) { mut a => a.mac.kind == .ExternalDisplay }) { return }
+            tell(h, .TriggerPicked { kind: .ExternalDisplay })
+            save(h)
+        }
+        "hardware" => {
+            let one = std.json.decode<autopair.Hardware>(what) ?? return
+            let same = with<bool>(h) { mut a =>
+                let same = a.mac.kind == .ConnectedHardware && a.hardware == .Some(one.clone())
+                a.hardware = .Some(one.clone())
+                same
+            }
+            if same { return }
+            tell(h, .TriggerPicked { kind: .ConnectedHardware })
+            save(h)
+        }
+        "retry" => tell(h, .Retry)
+        "forget" => { with<()>(h) { mut a => a.trust.forget(what) }; trust_changed(h) }
+        "code" => show_code(h)
+        "ask-code" => ask_code(h, what)
+        "pair" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { pair_mac(h, p[0], p[1]) } }
+        "diagnostics" => ask_all(h, .Diagnostics, [])
+        "ask-real" => ask_real(h)
+        "mode" => if what == "pretend" { switch(h, false) }
+        "quit" => Kit.terminate(Kit.app(Kit.app_class()), .None)
+        _ => if !is_real(h) { pretend(h, parts[0], what) }
+    }
+}
+priv fn toggle(h: u64, address: str) needs { Os } {
+    let devices = with<Vec<str>>(h) { mut a =>
+        if a.saved.any({ s => s.address == address }) { a.saved.retain({ s => s.address != address }) }
+        else {
+            for k in a.known() {
+                if k.address == address { a.saved.push(Saved { address: k.address.clone(), name: k.name.clone(), major: k.major, minor: k.minor, seen_at: if k.paired { .Some(wall()) } else { .None } }) }
+            }
+            a.saved.sort_by({ (x: Saved, y: Saved) -> Ordering => x.address.cmp(y.address) })
+        }
+        [s.address.clone() for s in a.saved]
+    }
+    tell(h, .DevicesPicked { devices })
+    save(h)
+}
+/// The levers of the pretend Mac.
+priv fn pretend(h: u64, lever: str, to: str) needs { Os } {
+    match lever {
+        "display" => { with<()>(h) { mut a => a.pretend.display = to == "on" }; moved(h, .ExternalDisplay) }
+        "dock" => { with<()>(h) { mut a => a.pretend.dock = to == "on" }; moved(h, .ConnectedHardware) }
+        "power" => with<()>(h) { mut a => a.pretend.power = match to { "ac" => .Some(true), "battery" => .Some(false), _ => .None } }
+        "sleep" => tell(h, .WillSleep)
+        "wake" => tell(h, .Woke)
+        "show-code" => { let code = new_code(h); log(h, "code $code") }
+        "menu" => { let m = new_menu(); fill(h, m); log(h, "menu\n${outline(m, 0)}") }
+        "row" => picture(h, to)
+        _ => log(h, "I don't know '$lever'")
+    }
+}
+priv fn moved(h: u64, kind: autopair.TriggerKind) needs { Os } { if (with<bool>(h) { mut a => a.mac.kind == kind }) { tell(h, .TriggerMoved) } }
+
+/// Draws the first device's row into a PNG.
+priv fn picture(h: u64, path: str) needs { Os } {
+    let m = new_menu()
+    fill(h, m)
+    let all = Kit.items(m)
+    for i in 0u64..Kit.count(all) {
+        let .Some(v) = Kit.view(Kit.at(all, i)) else { continue }
+        let b = Kit.bitmap(v, rect(0.0, 0.0, 280.0, 36.0))
+        Kit.draw_into(v, rect(0.0, 0.0, 280.0, 36.0), b)
+        let _ = Kit.write_file(Kit.encoded(b, 4, Kit.dictionary(Kit.dictionary_class())), ns(path), true)
+        return
+    }
+}
+
+// ── Alerts ──────────────────────────────────────────────────────────────────
+
+priv fn alert(title: str, message: str, buttons: Vec<str>, more: Option<Obj>) -> bool needs { Os } {
+    let a = Kit.autorelease(Kit.new(Kit.alert_class()))
+    Kit.set_message(a, ns(title))
+    Kit.set_informative(a, ns(message))
+    for b in buttons { let _ = Kit.add_button(a, ns(b)) }
+    if more is .Some(v) { Kit.set_accessory(a, v) }
+    Kit.activate(Kit.app(Kit.app_class()), true)
+    Kit.run_modal(a) == 1000
+}
+/// From a network callback: an alert there would hold up the network until it's closed.
+priv fn say(h: u64, title: str, message: str) needs { Os } {
+    log(h, "$title: $message")
+    if (with<bool>(h) { mut a => a.quiet }) { return }
+    Kit.soon(with<Obj>(h) { mut a => a.delegate }, sel(c"say:"), .Some(ns("$title\n$message")), 0.0)
+}
+@c_fn("ap_say") pub fn say_cb(this: Obj, cmd: objc.ObjcSel, words: Obj) {
+    provide { Os } {
+        let parts = std.text.splitn(text(.Some(words)), "\n", 2)
+        let _ = alert(parts[0], if parts.len() > 1 { parts[1].clone() } else { "" }, ["Done"], .None)
+    }
+}
+priv fn new_code(h: u64) -> str needs { Os } {
+    let n: u64 = 0
+    for b in random(7) { n = n * 256 + b.to_u64() }
+    with<str>(h) { mut a => a.trust.show_code(n, wall()) }
+}
+priv fn show_code(h: u64) needs { Os } {
+    let f = Kit.label(Kit.field_class(), ns(new_code(h)))
+    Kit.set_alignment(f, 1)
+    Kit.set_font(f, Kit.digits_font(Kit.font_class(), 24.0, 0.23))
+    Kit.set_selectable(f, true)
+    Kit.set_frame(f, rect(0.0, 0.0, 220.0, 32.0))
+    let _ = alert("Pair This Mac", "On your other Mac, choose Pair Another Mac and enter this code. It expires in 5 minutes.", ["Done"], .Some(f))
+    with<()>(h) { mut a => a.trust.hide_code() }
+}
+priv fn ask_code(h: u64, id: str) needs { Os } {
+    let name = with<str>(h) { mut a => for f in a.net.found { if f.id == id { return f.name.clone() } }; "that Mac" }
+    let f = Kit.field(Kit.field_class(), ns(""))
+    Kit.set_placeholder(f, ns("6-digit code"))
+    Kit.set_alignment(f, 1)
+    Kit.set_font(f, Kit.digits_font(Kit.font_class(), 13.0, 0.0))
+    Kit.set_frame(f, rect(0.0, 0.0, 220.0, 24.0))
+    if !alert("Pair with $name", "Enter the code shown by AutoPair Blood on $name.", ["Pair Computer", "Not Now"], .Some(f)) { return }
+    let digits = ""
+    let typed = text(.Some(Kit.string_value(f)))
+    for i in 0u64..typed.len() { if typed.is_char_boundary(i) && std.bytes.of_str(typed)[i] >= 48 && std.bytes.of_str(typed)[i] <= 57 { digits = "$digits${typed[i..i + 1]}" } }
+    if digits.len() != 6 {
+        let _ = alert("Code Needs 6 Digits", "Show a new pairing code on $name and enter all 6 digits.", ["Done"], .None)
+        return
+    }
+    pair_mac(h, id, digits)
+}
+pub fn paired_mac(h: u64, r: Result<autopair.Computer, autopair.PairError>) needs { Os } {
+    match r {
+        .Ok(c) => say(h, "${c.name} Is Trusted", "Only paired computers can now request Bluetooth handoffs.")
+        .Err(e) => say(h, "Couldn't Pair Computers", autopair.PairError.text(e))
+    }
+}
+pub fn collected(h: u64, answers: Vec<Answer>) needs { Os } {
+    let me = with<str>(h) { mut a => a.trust.me.name.clone() }
+    let out = "===== $me (This Mac) =====\n${diagnostics(h, LOG_MOST * 2)}"
+    let sorted = [Answer { from: a.from.clone(), text: a.text.clone() } for a in answers]
+    sorted.sort_by({ (x: Answer, y: Answer) -> Ordering => std.text.lower(x.from).cmp(std.text.lower(y.from)) })
+    for a in sorted { out = "$out\n\n===== ${a.from} =====\n${a.text}" }
+    let names = std.text.join([a.from.clone() for a in sorted], ", ")
+    log(h, "collected: This Mac, $names, ${out.len()} bytes")
+    if (with<bool>(h) { mut a => a.quiet }) { return }
+    let p = Kit.pasteboard(Kit.pasteboard_class())
+    let _ = Kit.clear_pasteboard(p)
+    let _ = Kit.set_pasteboard(p, ns(out), ns("public.utf8-plain-text"))
+    say(h, "Diagnostics Copied", "Diagnostics from this Mac and reachable trusted Macs are on the clipboard.")
+}
+
+pub fn installed_app_runs() -> bool needs { Os } { Kit.count(Kit.running(Kit.running_class(), ns("com.ericclemmons.AutoPair"))) > 0 }
+priv fn ask_real(h: u64) needs { Os } {
+    if installed_app_runs() {
+        let _ = alert("Quit AutoPair First", "The installed AutoPair is running. Two apps moving the same keyboard would work against each other.", ["Done"], .None)
+        return
+    }
+    if alert("Use Real Bluetooth?", "Handing off a keyboard, mouse or trackpad removes its pairing from this Mac, even while you're using it. Nothing happens until you select a device.", ["Use Real Bluetooth", "Keep Pretending"], .None) { switch(h, true) }
+}

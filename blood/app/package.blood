@@ -1,1 +1,11 @@
-Package { name: "app", version: "0.1.0" }
+/// The menu-bar app: macOS on one side, the decisions in `core` on the other.
+Package {
+    name: "app"
+    version: "0.1.0"
+    entry: "app.main"
+    deps: [Dep { name: "autopair" }, Dep { name: "objc", source: .Blood, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["*"]
+        macos: Link { frameworks: ["AppKit", "IOKit", "IOBluetooth", "Network"] }
+    }
+}

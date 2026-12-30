@@ -1,0 +1,199 @@
+/// The app's state, and the one loop in it: something happens, `core` decides, the app does what it says.
+namespace app
+
+@derive(std.Json) pub struct Saved { pub address: str, pub name: str, pub major: u32, pub minor: u32, pub seen_at: Option<i64> }
+@derive(std.Json) pub struct Settings {
+    pub id: str
+    pub trigger: autopair.TriggerKind
+    pub hardware: Option<autopair.Hardware>
+    pub devices: Vec<Saved>
+    pub trusted: Vec<autopair.Trusted>
+    /// Pretend mode only: which devices this pretend Mac has a pairing with.
+    pub pretend_paired: Vec<str>
+}
+
+pub struct App {
+    /// `~/Library/Application Support/AutoPair Blood`
+    pub root: str
+    pub profile: str
+    /// Real Bluetooth, displays and docks. Otherwise everything the app watches and moves is pretended.
+    pub real: bool
+    /// For tests: alerts only go to the diagnostics.
+    pub quiet: bool
+    pub delegate: Obj
+    pub icon: Obj
+    pub nw: Nw
+    pub power_root: u32
+    pub mac: autopair.Mac
+    pub trust: autopair.Trust
+    pub hardware: Option<autopair.Hardware>
+    pub saved: Vec<Saved>
+    pub pretend: Pretend
+    pub displays: Vec<str>
+    pub attached: Vec<autopair.Hardware>
+    /// macOS announces a dock in pieces, so we look again on every step for a while.
+    pub looks_until: u64
+    pub net: Net
+    pub opening: Option<u32>
+    pub pairing: Option<Pairing>
+    pub sleep_token: Option<i64>
+    pub inbox: Vec<autopair.Event>
+    pub busy: bool
+    pub armed: Option<u64>
+    pub shown: str
+    pub ids: u32
+}
+@derive(Copy) pub struct Pairing { pub call: u32, pub pairer: Obj }
+
+/// Short looks and changes. Nothing inside may call back into the app.
+pub fn with<R: ?Discard>(h: u64, f: (mut App) -> R from { f }) -> R {
+    let a = std.hot.box_take<App>(h)
+    let r = f(mut a)
+    std.hot.box_put<App>(h, move a)
+    r
+}
+pub fn App.id(mut a: App) -> u32 { a.ids += 1; a.ids }
+
+pub fn tell(h: u64, move event: autopair.Event) needs { Os } {
+    let a = std.hot.box_take<App>(h)
+    a.inbox.push(move event)
+    let busy = a.busy
+    a.busy = true
+    std.hot.box_put<App>(h, move a)
+    if busy { return }
+    loop {
+        let b = std.hot.box_take<App>(h)
+        if b.inbox.is_empty() {
+            b.busy = false
+            std.hot.box_put<App>(h, move b)
+            break
+        }
+        let effects: Vec<autopair.Effect> = []
+        if (try b.inbox.remove(0)).ok() is .Some(e) {
+            let see = b.look()
+            effects = b.mac.step(now(), see, e)
+        }
+        std.hot.box_put<App>(h, move b)
+        for e in effects { perform(h, e) }
+    }
+    show_status(h)
+    arm(h)
+}
+
+priv fn perform(h: u64, e: autopair.Effect) needs { Os } {
+    match e {
+        .AskPeersToRelease { op, devices } => ask_all(h, .Release { op }, devices)
+        .AskWhoWantsThem { query } => ask_all(h, .Wants { query }, [])
+        .AnswerPeer { ask, released } => answer_release(h, ask, released)
+        .Open { call, address } => open(h, call, address)
+        .Pair { call, address } => pair_device(h, call, address)
+        .StopPairing { call } => stop_pairing(h, call)
+        .Forget { address } => forget_device(h, address)
+        .AllowSleep => allow_sleep(h)
+        .Note { text } => log(h, text)
+    }
+}
+
+/// One timer, for whatever is due first.
+priv fn arm(h: u64) needs { Os } {
+    let at = with<Option<u64>>(h) { mut a =>
+        let due = first(a.mac.next(), a.pretend.next())
+        let .Some(t) = due else { return .None }
+        if a.armed is .Some(already) && already <= t { return .None }
+        a.armed = .Some(t)
+        due
+    }
+    let .Some(t) = at else { return }
+    let n = now()
+    let wait = if t > n { t - n } else { 1 }
+    in_ms(wait, Kit.plain_block() { timer(h, t) })
+}
+priv fn first(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    if a is .Some(x) && b is .Some(y) { return .Some(std.num.min(x, y)) }
+    if a.is_some() { a } else { b }
+}
+priv fn timer(h: u64, t: u64) needs { Os } {
+    // A later, shorter wait has replaced this one.
+    let mine = with<bool>(h) { mut a => if a.armed == .Some(t) { a.armed = .None; true } else { false } }
+    if !mine { return }
+    pretend_due(h)
+    tell(h, .Tick)
+}
+
+// ── What this Mac sees ──────────────────────────────────────────────────────
+
+pub fn App.look(mut a: App) -> autopair.Sight needs { Os } {
+    if a.real && a.looks_until > now() { a.attached = attached_hardware() }
+    let there = match a.mac.kind {
+        .ExternalDisplay => if a.real { !a.displays.is_empty() } else { a.pretend.display }
+        .ConnectedHardware => {
+            let any = false
+            if a.hardware is .Some(want) { for one in a.plugged_in() { if want.matches(one) { any = true } } }
+            any
+        }
+    }
+    let links = [a.link(d) for d in a.mac.devices]
+    autopair.Sight { trigger: there, external_power: if a.real { external_power() } else { a.pretend.power }, links }
+}
+pub fn App.plugged_in(a: App) -> Vec<autopair.Hardware> { if a.real { a.attached.clone() } else { a.pretend.plugged_in() } }
+
+pub fn App.status(mut a: App) -> str needs { Os } {
+    let see = a.look()
+    let name = match a.mac.kind {
+        .ExternalDisplay => if !a.mac.active(see) { "" } else if !a.real { "Pretend Display" } else if a.displays.is_empty() { "External display" } else { a.displays[0].clone() }
+        .ConnectedHardware => if a.hardware is .Some(x) { if a.mac.active(see) { x.title() } else { "" } } else { "Choose connected hardware" }
+    }
+    let names = [d.name.clone() for d in a.saved]
+    autopair.status(a.mac, name, names)
+}
+
+// ── Settings and the diagnostics file ───────────────────────────────────────
+
+pub fn App.folder(a: App) -> str { "${a.root}/${a.profile}/${if a.real { "real" } else { "pretend" }}" }
+
+pub fn read_settings(folder: str) -> Settings needs { Os } {
+    let fresh = Settings { id: uuid(), trigger: .ExternalDisplay, hardware: .None, devices: [], trusted: [], pretend_paired: [] }
+    let text = std.sys.Fs.read_text("$folder/settings.json") ?? return fresh
+    std.json.decode<Settings>(text) ?? fresh
+}
+pub fn save(h: u64) needs { Os } {
+    let (path, text) = with<(str, str)>(h) { mut a =>
+        let s = Settings {
+            id: a.trust.me.id.clone(), trigger: a.mac.kind, hardware: a.hardware.clone(), devices: a.saved.clone(), trusted: a.trust.trusted.clone()
+            pretend_paired: a.pretend.paired.clone()
+        }
+        ("${a.folder()}/settings.json", std.json.encode(s))
+    }
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => log(h, "couldn't save the settings") }
+}
+priv fn uuid() -> str needs { Os } {
+    let hex = std.text.upper(std.enc.hex_str(random(16)))
+    "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+}
+
+pub const LOG_MOST: u64 = 256000
+
+pub fn log(h: u64, text: str) needs { Os } { note(with<str>(h) { mut a => a.folder() }, text) }
+pub fn note(folder: str, text: str) needs { Os } {
+    let path = "$folder/diagnostics.log"
+    try {
+        if (try std.sys.Fs.stat(path)).ok() is .Some(st) && st.len > LOG_MOST {
+            let all = std.sys.Fs.read(path)?
+            // Keeps the newer half, so a long row of retries can't push out what started it.
+            let from = all.len() - LOG_MOST / 2
+            while from < all.len() && all[from] != 10 { from += 1 }
+            std.sys.Fs.write_atomic(path, all[std.num.min(from + 1, all.len())..])?
+        }
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("${std.time.format_rfc3339(std.sys.Clock.wall())} $text\n"))?
+    } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("couldn't write to $path: $text") }
+}
+/// The newest `most` bytes of the diagnostics.
+pub fn diagnostics(h: u64, most: u64) -> str needs { Os } {
+    let folder = with<str>(h) { mut a => a.folder() }
+    let all = std.sys.Fs.read("$folder/diagnostics.log") ?? return "No diagnostics yet."
+    let from = if all.len() > most { all.len() - most } else { 0 }
+    while from < all.len() && all[from] & 0xC0 == 0x80 { from += 1 }
+    std.text.from_utf8_slice(all[from..]) ?? "No diagnostics yet."
+}

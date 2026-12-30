@@ -1,0 +1,334 @@
+/// The other Macs: found over Bonjour, talked to over TCP, one question and one answer per connection.
+/// `core/peer.blood` decides what to believe; this only carries bytes.
+namespace app
+
+@derive(Copy) pub struct Nw { pub off: u64, pub default: u64, pub message: u64 }
+pub struct Found { pub id: str, pub name: str, pub endpoint: Obj }
+@derive(Copy) pub enum Ask { Release { op: u32 }, Wants { query: u32 }, Diagnostics }
+pub struct Answer { pub from: str, pub text: str }
+/// One question to all trusted Macs.
+priv struct Round { id: u32, ask: Ask, left: u64, all: bool, any: bool, answers: Vec<Answer> }
+priv enum For { Round { round: u32, with: str }, Pairing { with: str, code: str, nonce: Vec<u8> }, Incoming }
+priv struct Talk { id: u32, line: Obj, why: For, frame: Vec<u8>, reading: bool }
+/// A Mac that waits for us to let go.
+priv struct Waiting { ask: u32, talk: u32, from: str, devices: Vec<str> }
+pub struct Net { pub found: Vec<Found>, pub epoch: u32, priv listener: Option<Obj>, priv browser: Option<Obj>, priv talks: Vec<Talk>, priv rounds: Vec<Round>, priv waiting: Vec<Waiting> }
+
+pub fn Net.none(epoch: u32) -> Net { Net { found: [], epoch, listener: .None, browser: .None, talks: [], rounds: [], waiting: [] } }
+
+pub const ANSWERS_WITHIN: u64 = 8000
+/// Asked while the Mac is held awake.
+pub const WANTS_WITHIN: u64 = 3000
+pub const AWAY: str = "Unavailable — this Mac may be sleeping, offline, or running an older AutoPair."
+
+/// Its own Bonjour types, so neither the installed AutoPair nor a pretend Mac ever hears from a real one.
+priv fn service_type(real: bool) -> str { if real { "_autopairblood._tcp" } else { "_apbpretend._tcp" } }
+
+pub fn start_net(h: u64) needs { Os } {
+    let (real, id, name, nw, epoch) = with<(bool, str, str, Nw, u32)>(h) { mut a => (a.real, a.trust.me.id.clone(), a.trust.me.name.clone(), a.nw, a.net.epoch) }
+    let short = ""
+    let raw = std.bytes.of_str(name)
+    for i in 0u64..raw.len() { if raw[i] < 128 && short.len() < 20 { short = "$short${name[i..i + 1]}" } }
+    let tcp = Kit.nw_tcp(nw.off, nw.default)
+    provide { std.mem.Arena } {
+        let kind = std.ffi.CStr.from_str(service_type(real)) ?? c"_apbpretend._tcp"
+        if Kit.nw_listener(tcp) is .Some(l) {
+            let d = Kit.nw_bonjour(std.ffi.CStr.from_str("$id|$short") ?? c"Mac", kind, .None)
+            Kit.nw_advertise(l, d)
+            Kit.drop(d)
+            Kit.nw_listener_queue(l, Kit.main_queue())
+            let states = Kit.state_block { s, e => net_state(h, "listener", s, e) }
+            Kit.nw_listener_state(l, states)
+            objc.block_release(move states)
+            let accepts = Kit.accept_block { c => accept(h, epoch, c) }
+            Kit.nw_listener_accept(l, accepts)
+            objc.block_release(move accepts)
+            Kit.nw_listener_start(l)
+            with<()>(h) { mut a => a.net.listener = .Some(l) }
+        } else { log(h, "network: couldn't listen") }
+        let d = Kit.nw_browse_bonjour(kind, .None)
+        let b = Kit.nw_browser(d, tcp)
+        Kit.drop(d)
+        Kit.nw_browser_queue(b, Kit.main_queue())
+        let states = Kit.state_block { s, e => net_state(h, "browser", s, e) }
+        Kit.nw_browser_state(b, states)
+        objc.block_release(move states)
+        let results = Kit.results_block { old, new, done => seen(h, epoch, old, new, done) }
+        Kit.nw_browser_results(b, results)
+        objc.block_release(move results)
+        Kit.nw_browser_start(b)
+        with<()>(h) { mut a => a.net.browser = .Some(b) }
+    }
+    Kit.drop(tcp)
+}
+pub fn stop_net(h: u64) needs { Os } {
+    let old = with<Net>(h) { mut a => let next = a.net.epoch + 1; std.mem.replace(mut a.net, Net.none(next)) }
+    if old.listener is .Some(l) { Kit.nw_listener_cancel(l); Kit.drop(l) }
+    if old.browser is .Some(b) { Kit.nw_browser_cancel(b); Kit.drop(b) }
+    for t in old.talks { Kit.nw_connection_cancel(t.line); Kit.drop(t.line) }
+    for f in old.found { Kit.drop(f.endpoint) }
+}
+priv fn net_state(h: u64, who: str, state: i32, error: Option<Obj>) needs { Os } {
+    log(h, "network: $who state $state${if error is .Some(e) { ", error ${Kit.nw_error_code(e)}" } else { "" }}")
+}
+
+priv fn seen(h: u64, epoch: u32, old: Option<Obj>, new: Option<Obj>, done: bool) needs { Os } {
+    if (with<bool>(h) { mut a => a.net.epoch != epoch }) { return }
+    if old is .Some(r) {
+        let e = Kit.nw_result_endpoint(r)
+        if peer_name(e) is .Some(p) { forget_found(h, p.id) }
+        Kit.drop(e)
+    }
+    if new is .Some(r) {
+        let e = Kit.nw_result_endpoint(r)
+        if peer_name(e) is .Some(p) {
+            forget_found(h, p.id)
+            let mine = with<bool>(h) { mut a =>
+                if p.id == a.trust.me.id { return true }
+                a.net.found.push(Found { id: p.id.clone(), name: p.name.clone(), endpoint: e })
+                false
+            }
+            if mine { Kit.drop(e) }
+        } else { Kit.drop(e) }
+    }
+    if done { tell(h, .PeersMoved) }
+}
+priv fn peer_name(e: Obj) -> Option<autopair.Computer> needs { Os } {
+    let .Some(c) = Kit.nw_service_name(e) else { return .None }
+    let name = c.to_str() ?? return .None
+    let parts = std.text.splitn(name, "|", 2)
+    if parts.len() < 2 { return .None }
+    .Some(autopair.Computer { id: parts[0].clone(), name: if parts[1].is_empty() { "Mac" } else { parts[1].clone() } })
+}
+priv fn forget_found(h: u64, id: str) needs { Os } {
+    let gone = with<Vec<Obj>>(h) { mut a =>
+        let out = [f.endpoint for f in a.net.found if f.id == id]
+        a.net.found.retain({ f => f.id != id })
+        out
+    }
+    for e in gone { Kit.drop(e) }
+}
+priv fn App.reach(a: App, id: str) -> Option<Obj> {
+    for f in a.net.found { if f.id == id { return .Some(f.endpoint) } }
+    .None
+}
+
+// ── Asking ──────────────────────────────────────────────────────────────────
+
+pub fn ask_all(h: u64, ask: Ask, devices: Vec<str>) needs { Os } {
+    let (action, within) = match ask { .Release { .. } => ("release", ANSWERS_WITHIN), .Wants { .. } => ("ownershipQuery", WANTS_WITHIN), .Diagnostics => ("diagnostics", ANSWERS_WITHIN) }
+    let round = with<u32>(h) { mut a =>
+        let id = a.id()
+        a.net.rounds.push(Round { id, ask, left: 1, all: true, any: false, answers: [] })
+        id
+    }
+    let asked: u64 = 0
+    for to in (with<Vec<autopair.Trusted>>(h) { mut a => a.trust.trusted.clone() }) {
+        let .Some(e) = with<Option<Obj>>(h) { mut a => a.reach(to.id) } else {
+            with<()>(h) { mut a => a.net.answered(round, .Some(Answer { from: to.name.clone(), text: AWAY }), false, false) }
+            continue
+        }
+        let nonce = random(16)
+        let m = with<autopair.Message>(h) { mut a =>
+            for r in mut a.net.rounds { if r.id == round { r.left += 1 } }
+            a.trust.say(action, to, devices, wall(), nonce)
+        }
+        asked += 1
+        talk(h, e, m, .Round { round, with: to.id.clone() }, within)
+    }
+    if asked == 0 && !(ask is .Diagnostics) {
+        log(h, "network: no trusted Mac is reachable")
+        with<()>(h) { mut a => for r in mut a.net.rounds { if r.id == round { r.all = false } } }
+    }
+    // The one that kept the round open while we were still asking.
+    finish_part(h, round)
+}
+priv fn Net.answered(mut n: Net, round: u32, move answer: Option<Answer>, ok: bool, counts: bool) {
+    for r in mut n.rounds {
+        if r.id != round { continue }
+        if counts { r.all = r.all && ok; r.any = r.any || ok }
+        if answer is .Some(a) { r.answers.push(Answer { from: a.from.clone(), text: a.text.clone() }) }
+    }
+}
+priv fn finish_part(h: u64, round: u32) needs { Os } {
+    let done = with<Option<Round>>(h) { mut a =>
+        let at = a.net.rounds.find_index({ r => r.id == round }) ?? return .None
+        a.net.rounds[at].left -= 1
+        if a.net.rounds[at].left > 0 { return .None }
+        (try a.net.rounds.remove(at)).ok()
+    }
+    let .Some(r) = done else { return }
+    match r.ask {
+        .Release { op } => tell(h, .PeersReleased { op, all: r.all })
+        .Wants { query } => tell(h, .PeersWant { query, yes: r.any })
+        .Diagnostics => collected(h, r.answers)
+    }
+}
+
+/// Sends `code`'s proof to a Mac that shows a code.
+pub fn pair_mac(h: u64, id: str, code: str) needs { Os } {
+    let .Some(e) = with<Option<Obj>>(h) { mut a => a.reach(id) } else { paired_mac(h, .Err(.Unavailable)); return }
+    let nonce = random(16)
+    let m = with<autopair.Message>(h) { mut a => a.trust.ask_to_pair(code, nonce) }
+    talk(h, e, m, .Pairing { with: id.clone(), code: code.clone(), nonce }, ANSWERS_WITHIN)
+}
+
+// ── One connection ──────────────────────────────────────────────────────────
+
+priv fn talk(h: u64, to: Obj, m: autopair.Message, move why: For, within: u64) needs { Os } {
+    let nw = with<Nw>(h) { mut a => a.nw }
+    let tcp = Kit.nw_tcp(nw.off, nw.default)
+    let line = Kit.nw_connection(to, tcp)
+    Kit.drop(tcp)
+    let frame = m.frame() ?? []
+    let a = std.hot.box_take<App>(h)
+    let id = a.id()
+    a.net.talks.push(Talk { id, line, why, frame, reading: false })
+    std.hot.box_put<App>(h, move a)
+    begin_talk(h, id, line, within)
+}
+priv fn accept(h: u64, epoch: u32, line: Obj) needs { Os } {
+    if (with<bool>(h) { mut a => a.net.epoch != epoch }) { Kit.nw_connection_cancel(line); return }
+    let id = with<u32>(h) { mut a =>
+        let id = a.id()
+        a.net.talks.push(Talk { id, line: Kit.keep(line), why: .Incoming, frame: [], reading: false })
+        id
+    }
+    // Letting go of all devices can take a while, but the other Mac stops listening after its own 8 s.
+    begin_talk(h, id, line, ANSWERS_WITHIN * 4)
+}
+priv fn begin_talk(h: u64, id: u32, line: Obj, within: u64) needs { Os } {
+    Kit.nw_connection_queue(line, Kit.main_queue())
+    let states = Kit.state_block { s, _ => line_state(h, id, s) }
+    Kit.nw_connection_state(line, states)
+    objc.block_release(move states)
+    Kit.nw_connection_start(line)
+    in_ms(within, Kit.plain_block() { end(h, id, .None) })
+}
+priv fn line_state(h: u64, id: u32, state: i32) needs { Os } {
+    if state == 4 { end(h, id, .None) }
+    if state != 3 { return }
+    let ready = with<Option<(Obj, Vec<u8>)>>(h) { mut a => for t in a.net.talks { if t.id == id { return .Some((t.line, t.frame.clone())) } }; .None }
+    let .Some((line, frame)) = ready else { return }
+    if !frame.is_empty() { send(line, frame, h, 0) }
+    receive(h, id, line, 4)
+}
+priv fn send(line: Obj, frame: Vec<u8>, h: u64, end_after: u32) needs { Os } {
+    let nw = with<Nw>(h) { mut a => a.nw }
+    let d = Kit.data(frame, frame.len(), 0, 0)
+    let sent = Kit.sent_block { _ => if end_after != 0 { end(h, end_after, .None) } }
+    Kit.nw_send(line, d, nw.message, true, sent)
+    objc.block_release(move sent)
+    Kit.drop(d)
+}
+priv fn receive(h: u64, id: u32, line: Obj, n: u64) needs { Os } {
+    let got = Kit.data_block { d, _, _, _ => got(h, id, line, n, d) }
+    Kit.nw_receive(line, n.to_u32(), n.to_u32(), got)
+    objc.block_release(move got)
+}
+priv fn got(h: u64, id: u32, line: Obj, n: u64, d: Option<Obj>) needs { Os } {
+    let bytes: Vec<u8> = [0u8 for _ in 0u64..n]
+    if d is .Some(x) && Kit.data_len(x) == n { Kit.data_bytes(x, mut bytes, n) } else { end(h, id, .None); return }
+    let state = with<Option<bool>>(h) { mut a => for t in mut a.net.talks { if t.id == id { let was = t.reading; t.reading = true; return .Some(was) } }; .None }
+    let .Some(reading) = state else { return }
+    if !reading {
+        if autopair.frame_length(bytes) is .Some(len) { receive(h, id, line, len) } else { end(h, id, .None) }
+        return
+    }
+    let .Some(m) = autopair.Message.read(bytes) else { end(h, id, .None); return }
+    let incoming = with<bool>(h) { mut a => a.net.talks.any({ t => t.id == id && t.why is .Incoming }) }
+    if incoming { answer(h, id, line, m) } else { end(h, id, .Some(m)) }
+}
+
+/// Every connection ends here, once: with an answer, too late, or broken.
+priv fn end(h: u64, id: u32, m: Option<autopair.Message>) needs { Os } {
+    let gone = with<Option<Talk>>(h) { mut a =>
+        let at = a.net.talks.find_index({ t => t.id == id }) ?? return .None
+        (try a.net.talks.remove(at)).ok()
+    }
+    let .Some(t) = gone else { return }
+    Kit.nw_connection_quiet(t.line, 0)
+    Kit.nw_connection_cancel(t.line)
+    Kit.drop(t.line)
+    match t.why {
+        .Incoming => with<()>(h) { mut a => a.net.waiting.retain({ w => w.talk != id }) }
+        .Round { round, with: id } => {
+            let at = wall()
+            with<()>(h) { mut a =>
+                let .Some(who) = a.trust.find(id) else { a.net.answered(round, .None, false, true); return }
+                let action = ""
+                for r in a.net.rounds { if r.id == round { action = match r.ask { .Release { .. } => "released", .Wants { .. } => "ownershipActive", .Diagnostics => "diagnosticsResult" } } }
+                let ok = if m is .Some(x) { x.senderID == id && a.trust.believes(x, action, at) } else { false }
+                let words = if m is .Some(x) && ok { (x.diagnosticData ?? AWAY).clone() } else { AWAY }
+                a.net.answered(round, .Some(Answer { from: who.name.clone(), text: words }), ok, true)
+            }
+            finish_part(h, round)
+        }
+        .Pairing { with: id, code, nonce } => {
+            let .Some(x) = m else { paired_mac(h, .Err(.ConnectionFailed)); return }
+            let result = with<Result<autopair.Computer, autopair.PairError>>(h) { mut a => a.trust.paired(x, id, code, nonce) }
+            if result is .Ok(_) { trust_changed(h) }
+            paired_mac(h, result)
+        }
+    }
+}
+pub fn trust_changed(h: u64) needs { Os } {
+    save(h)
+    tell(h, .PeersMoved)
+}
+
+// ── Answering ───────────────────────────────────────────────────────────────
+
+priv fn answer(h: u64, id: u32, line: Obj, m: autopair.Message) needs { Os } {
+    let at = wall()
+    if m.action == "pair" {
+        let secret = random(32)
+        let iv = random(12)
+        let reply = with<autopair.Message>(h) { mut a => a.trust.answer_pairing(m, at, secret, iv) }
+        log(h, if reply.error is .Some(e) { "a Mac tried to pair: $e" } else { "paired with ${m.senderName}" })
+        if reply.error.is_none() { trust_changed(h) }
+        send(line, reply.frame() ?? [], h, id)
+        return
+    }
+    let devices = m.addresses.clone() ?? []
+    let known = m.action == "release" || m.action == "ownershipQuery" || m.action == "diagnostics"
+    if !known || !(with<bool>(h) { mut a => a.trust.believes(m, m.action, at) }) {
+        log(h, "network: ignored a message we can't trust")
+        end(h, id, .None)
+        return
+    }
+    if m.action == "release" {
+        let ask = with<u32>(h) { mut a =>
+            let ask = a.id()
+            a.net.waiting.push(Waiting { ask, talk: id, from: m.senderID.clone(), devices: devices.clone() })
+            ask
+        }
+        tell(h, .PeerAsks { ask, devices })
+        return
+    }
+    let more: Option<str> = if m.action == "diagnostics" { .Some(diagnostics(h, 48000)) } else { .None }
+    let nonce = random(16)
+    let reply = with<Option<autopair.Message>>(h) { mut a =>
+        let .Some(to) = a.trust.find(m.senderID) else { return .None }
+        let see = a.look()
+        let action = if more.is_some() { "diagnosticsResult" } else if a.mac.active(see) { "ownershipActive" } else { "ownershipInactive" }
+        .Some(autopair.Message { diagnosticData: more.clone(), ..a.trust.say(action, to, [], at, nonce) })
+    }
+    let .Some(r) = reply else { end(h, id, .None); return }
+    send(line, r.frame() ?? [], h, id)
+}
+/// `core` has let go of the devices, or it won't. A Mac that hears nothing knows it's the latter.
+pub fn answer_release(h: u64, ask: u32, released: bool) needs { Os } {
+    let nonce = random(16)
+    let at = wall()
+    let found = with<Option<(u32, Obj, autopair.Message)>>(h) { mut a =>
+        let i = a.net.waiting.find_index({ w => w.ask == ask }) ?? return .None
+        let .Some(w) = (try a.net.waiting.remove(i)).ok() else { return .None }
+        let .Some(to) = a.trust.find(w.from) else { return .None }
+        let m = a.trust.say("released", to, w.devices, at, nonce)
+        for t in a.net.talks { if t.id == w.talk { return .Some((t.id, t.line, m)) } }
+        .None
+    }
+    let .Some((id, line, m)) = found else { return }
+    if released { send(line, m.frame() ?? [], h, id) } else { end(h, id, .None) }
+}

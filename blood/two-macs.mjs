@@ -1,0 +1,133 @@
+// Pairs of copies of the real app on this Mac, each with its own pretend display and radio, talking over real Bonjour and TCP.
+// No Bluetooth is touched, and Eric's settings aren't either: everything is in a temporary folder.
+// This runs the bare binary, which may use the network as the terminal may; the .app has to be allowed by hand first.
+import { spawn } from "node:child_process"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const app = join(import.meta.dirname, "build/app")
+const keyboard = "00-00-00-00-00-01"
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+class Mac {
+  constructor(folder, name) { this.folder = folder; this.name = name; this.dir = join(folder, name, "pretend") }
+  start() { this.process = spawn(app, ["--folder", this.folder, "--profile", this.name, "--quiet"], { stdio: "inherit" }) }
+  stop() { this.process?.kill("SIGKILL") }
+  async tell(...lines) {
+    while (existsSync(join(this.dir, "tell"))) await sleep(20)
+    writeFileSync(join(this.dir, "tell"), lines.join("\n"))
+    while (existsSync(join(this.dir, "tell"))) await sleep(20)
+  }
+  get log() { try { return readFileSync(join(this.dir, "diagnostics.log"), "utf8") } catch { return "" } }
+  get settings() { return JSON.parse(readFileSync(join(this.dir, "settings.json"), "utf8")) }
+  get status() { return this.log.match(/status: .*/g)?.at(-1)?.replace(/.*\(pretending\): /, "") }
+}
+
+/** Two Macs that trust each other and have both selected the keyboard, which is with A. */
+async function play(title, story) {
+  const folder = mkdtempSync(join(tmpdir(), "autopair-blood-"))
+  const a = new Mac(folder, "A"), b = new Mac(folder, "B")
+  const lines = [title]
+  const has = () => { try { return readFileSync(join(folder, "pretend devices", keyboard), "utf8") } catch { return "?" } }
+  const until = async (what, ok, seconds = 15) => {
+    for (const start = Date.now(); Date.now() - start < seconds * 1000; await sleep(50)) {
+      if (ok()) { lines.push(`  ✓ ${what} (${((Date.now() - start) / 1000).toFixed(1)} s)`); return }
+    }
+    throw new Error(`not within ${seconds} s: ${what}`)
+  }
+  const stays = async (what, ok, seconds) => {
+    for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(50)) if (!ok()) throw new Error(`it changed: ${what}`)
+    lines.push(`  ✓ ${what}, for ${seconds} s`)
+  }
+  const world = { a, b, has, until, stays }
+  try {
+    a.start()
+    await until("A starts with the keyboard", () => has() === "A" && a.status)
+    b.start()
+    await until("B starts", () => b.status)
+    await sleep(1500)
+    if (!story.unpaired) {
+      await b.tell("show-code")
+      await a.tell(`pair:${b.settings.id}:${b.log.match(/code (\d{6})/)[1]}`)
+      await until("they trust each other", () => a.settings.trusted.length === 1 && b.settings.trusted.length === 1)
+    }
+    await a.tell(`toggle:${keyboard}`)
+    await b.tell(`toggle:${keyboard}`)
+    await story(world)
+    rmSync(folder, { recursive: true })
+  } catch (e) {
+    lines.push(`  ✗ ${e.message}`, folder, "— A —", ...a.log.split("\n").slice(-30), "— B —", ...b.log.split("\n").slice(-30))
+    process.exitCode = 1
+  } finally {
+    a.stop(); b.stop()
+    console.log(lines.join("\n"))
+  }
+}
+
+async function pairing({ a, b, until }) {
+  await b.tell("show-code")
+  const code = b.log.match(/code (\d{6})/)[1]
+  await a.tell(`pair:${b.settings.id}:${code === "000000" ? "111111" : "000000"}`)
+  await until("a wrong code is refused", () => a.log.includes("The pairing code didn't match") && b.settings.trusted.length === 0)
+  await a.tell(`pair:${b.settings.id}:${code}`)
+  await until("the right code works", () => a.settings.trusted[0]?.id === b.settings.id && b.settings.trusted[0]?.id === a.settings.id)
+  if (`${a.settings.trusted[0].secret}` !== `${b.settings.trusted[0].secret}`) throw new Error("they don't share a secret")
+  await a.tell(`pair:${b.settings.id}:${code}`)
+  await until("a code works only once", () => a.log.includes("The pairing code expired"))
+  await a.tell("diagnostics")
+  await until("A collects B's diagnostics", () => /collected: This Mac, B.*\d{3,} bytes/.test(a.log))
+  await b.tell(`forget:${a.settings.id}`)
+  await a.tell("display:on")
+  await until("B forgot A and ignores it", () => b.log.includes("ignored a message we can't trust"))
+}
+pairing.unpaired = true
+
+async function moving({ a, b, has, until, stays }) {
+  await a.tell("display:on")
+  await until("A gets a display and owns the keyboard", () => a.status === "Devices connected")
+  await a.tell("display:off")
+  await stays("no Mac wants the keyboard, so A keeps it", () => has() === "A", 3)
+  await b.tell("display:on")
+  await until("the display goes to B, and the keyboard follows", () => has() === "B" && b.status === "Devices connected", 25)
+  if (a.settings.pretend_paired.includes(keyboard)) throw new Error("A still has a pairing")
+  await b.tell("display:off")
+  await a.tell("display:on")
+  await until("and back to A", () => has() === "A" && a.status === "Devices connected", 25)
+}
+
+async function refusing({ a, b, has, until }) {
+  await a.tell("display:on")
+  await until("A owns the keyboard", () => a.status === "Devices connected")
+  await b.tell("display:on")
+  await until("B gets a display too; A refuses", () => a.log.includes("asked for the devices; refused"))
+  await until("B says that it can't reach the keyboard", () => b.status.startsWith("Can't reach Pretend Keyboard"), 50)
+  if (has() !== "A") throw new Error("A lost the keyboard")
+  await a.tell("display:off")
+  await until("A's display goes away, and B gets the keyboard without a click", () => has() === "B" && b.status === "Devices connected", 40)
+}
+
+async function sleeping({ a, b, has, until }) {
+  await a.tell("display:on")
+  await until("A owns the keyboard", () => a.status === "Devices connected")
+  await b.tell("display:on")
+  await until("B wants it too; A refuses", () => a.log.includes("asked for the devices; refused"))
+  await a.tell("power:ac", "sleep")
+  await until("A's lid closes at its display: it sleeps with the keyboard", () => a.log.includes("keeping the devices") && a.log.includes("sleep: go ahead"))
+  if (has() !== "A") throw new Error("A gave it away")
+  await a.tell("wake", "display:off", "power:battery", "sleep")
+  await until("A is unplugged and its lid closes: B has the keyboard", () => has() === "B" && b.status === "Devices connected", 40)
+  if (a.log.split("sleep: go ahead").length !== 3) throw new Error("A didn't go to sleep")
+}
+
+async function alone({ a, b, until }) {
+  await a.tell("display:on")
+  await until("A owns the keyboard", () => a.status === "Devices connected")
+  a.stop()
+  await b.tell("display:on")
+  await until("A is off with the keyboard: B tries, and says that it can't", () => b.status.startsWith("Can't reach"), 62)
+}
+
+const all = { pairing, moving, refusing, sleeping, alone }
+const picked = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(all)
+await Promise.all(picked.map((name) => play(name, all[name])))

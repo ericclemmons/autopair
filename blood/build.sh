@@ -6,5 +6,16 @@ cd "$(dirname "$0")"
 blood="$HOME/.blood/toolchains/v0.0.26/blood"; [ -x "$blood" ] || blood="$HOME/.blood/bin/blood"
 mkdir -p build
 case "${1:-app}" in
+app)
+  "$blood" build app.main --release -o build/app
+  out="build/AutoPair Blood.app"
+  rm -rf "$out"; mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
+  cp build/app "$out/Contents/MacOS/AutoPair Blood"
+  cp Info.plist "$out/Contents/Info.plist"
+  cp ../AppIcon.icns "$out/Contents/Resources/AppIcon.icns"
+  # Without the Bluetooth entitlement macOS kills the app as soon as it touches Bluetooth, in debug builds too.
+  codesign --force --sign - --entitlements ../AutoPair.entitlements "$out"
+  echo "Run: open \"$PWD/$out\""
+  ;;
 core) "$blood" build play.root --emit cdylib --target wasm32-unknown-unknown -o build/core.wasm ;;
 esac

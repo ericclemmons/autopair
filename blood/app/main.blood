@@ -1,2 +1,109 @@
+/// AutoPair in Blood: starts pretending, and touches real Bluetooth only once somebody says so in its menu.
 namespace app
-pub fn nothing() {}
+
+pub fn main() needs { std.sys.Stdio } {
+    provide { Os } {
+        let args: Vec<str> = []
+        let list = Kit.arguments(Kit.process(Kit.process_class()))
+        for i in 0u64..Kit.count(list) { args.push(text(.Some(Kit.at(list, i)))) }
+        if args.contains("--look") { look_around(); return }
+        let profile = "Main"
+        let root = "${text(.Some(Kit.home()))}/Library/Application Support/AutoPair Blood"
+        for i in 1u64..args.len() {
+            if args[i - 1] == "--profile" { profile = args[i].clone() }
+            if args[i - 1] == "--folder" { root = args[i].clone() }
+        }
+
+        make_classes()
+        let app = Kit.app(Kit.app_class())
+        let _ = Kit.set_policy(app, 1)
+        let nw = provide { std.Unsafe } { Nw { off: Kit.nw_off().read(), default: Kit.nw_default().read(), message: Kit.nw_message().read() } }
+        let real = (std.sys.Fs.read_text("$root/$profile/mode") ?? "pretend") == "real" && !installed_app_runs()
+        let icon = Kit.keep(Kit.status_item(Kit.bar(Kit.bar_class()), -1.0))
+        let h = std.hot.box_new<App>(fresh(root, profile, real, args.contains("--quiet"), Kit.new(delegate_class()), icon, nw, 1))
+        let me = with<Obj>(h) { mut a => a.delegate }
+        mark(me, h)
+        let menu = Kit.new(Kit.menu_class())
+        Kit.set_delegate(menu, .Some(me))
+        Kit.set_menu(icon, menu)
+        let _ = Kit.on_displays(Calls.displays(), h)
+        watch_hardware(h)
+        watch_power(h)
+        begin(h)
+        listen(h)
+        Kit.run(app)
+    }
+}
+
+/// The app as its settings left it, for one mode. Real and pretend share nothing: not the devices, not the trusted Macs.
+priv fn fresh(root: str, profile: str, real: bool, quiet: bool, delegate: Obj, icon: Obj, nw: Nw, epoch: u32) -> App needs { Os } {
+    let folder = "$root/$profile/${if real { "real" } else { "pretend" }}"
+    for d in [root.clone(), "$root/$profile", folder.clone(), "$root/pretend devices"] {
+        // The settings hold the secrets we share with trusted Macs.
+        if !(std.sys.Fs.exists(d) ?? false) { try { std.sys.Fs.create_dir_mode(d, 0o700)? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("couldn't make $d") } }
+    }
+    let s = read_settings(folder)
+    let name = text(Kit.localized_name(Kit.host(Kit.host_class())))
+    if name.is_empty() { name = "Mac" }
+    if profile != "Main" { name = "$profile, $name" }
+    let a = App {
+        root: root.clone(), profile: profile.clone(), real, quiet, delegate, icon, nw, power_root: 0
+        mac: autopair.Mac.new(s.trigger, [d.address.clone() for d in s.devices])
+        trust: autopair.Trust.new(autopair.Computer { id: s.id.clone(), name }, s.trusted.clone())
+        hardware: s.hardware.clone(), saved: s.devices.clone()
+        pretend: Pretend { display: false, dock: false, power: .Some(true), paired: s.pretend_paired.clone(), deeds: [] }
+        displays: external_displays(), attached: attached_hardware(), looks_until: 0
+        net: Net.none(epoch), opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: epoch * 1000000
+    }
+    if !real { a.set_desk() }
+    a
+}
+priv fn begin(h: u64) needs { Os } {
+    let (real, devices) = with<(bool, u64)>(h) { mut a => (a.real, a.saved.len()) }
+    log(h, "started, ${if real { "with real Bluetooth" } else { "pretending" }}: $devices devices")
+    if real { watch_bluetooth(h) }
+    save(h)
+    start_net(h)
+    tell(h, .Started)
+}
+pub fn switch(h: u64, real: bool) needs { Os } {
+    stop_net(h)
+    let (root, profile, quiet, delegate, icon, nw, epoch, power) = with<(str, str, bool, Obj, Obj, Nw, u32, u32)>(h) { mut a => (a.root.clone(), a.profile.clone(), a.quiet, a.delegate, a.icon, a.nw, a.net.epoch, a.power_root) }
+    try { std.sys.Fs.write_atomic("$root/$profile/mode", std.bytes.of_str(if real { "real" } else { "pretend" }))? } catch { std.sys.IoError { .. } => log(h, "couldn't remember the mode") }
+    if (with<Option<Pairing>>(h) { mut a => a.pairing }) is .Some(p) { stop_pairing(h, p.call) }
+    if (with<bool>(h) { mut a => a.sleep_token.is_some() }) { allow_sleep(h) }
+    let next = fresh(root, profile, real, quiet, delegate, icon, nw, epoch)
+    next.power_root = power
+    let _ = std.hot.box_take<App>(h)
+    std.hot.box_put<App>(h, move next)
+    begin(h)
+}
+
+/// While pretending, `<profile>/pretend/tell` is a mailbox: one command per line, the same ones the menu uses.
+priv fn listen(h: u64) needs { Os } {
+    if !is_real(h) {
+        let path = with<str>(h) { mut a => "${a.folder()}/tell" }
+        if (try std.sys.Fs.read_text(path)).ok() is .Some(lines) {
+            try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => {} }
+            for l in std.text.split(lines, "\n") { if !l.is_empty() { log(h, "> $l"); run(h, l) } }
+        }
+    }
+    Kit.after(Kit.time(0, 200000000), Kit.main_queue(), h, Calls.listen())
+}
+
+@c_fn("ap_listen") pub fn listen_cb(h: u64) { provide { Os } { listen(h) } }
+
+/// `--look`: what the app would see on this Mac. Reads displays, docks and power; asks Bluetooth nothing, only whether macOS still has the methods we use.
+priv fn look_around() needs { Os } {
+    std.sys.Stdio.eprintln("displays: ${std.text.join(external_displays(), ", ")}")
+    for x in autopair.choices(attached_hardware()) { std.sys.Stdio.eprintln("hardware: ${x.title()}") }
+    std.sys.Stdio.eprintln("external power: ${match external_power() { .Some(true) => "yes", .Some(false) => "no", .None => "unknown" }}")
+    let d = Blue.device_class()
+    for (s, name) in [(c"addressString", "addressString"), (c"name", "name"), (c"isPaired", "isPaired"), (c"isConnected", "isConnected"), (c"deviceClassMajor", "deviceClassMajor"), (c"deviceClassMinor", "deviceClassMinor"), (c"openConnection:withPageTimeout:authenticationRequired:", "openConnection"), (c"remove", "remove"), (c"registerForDisconnectNotification:selector:", "registerForDisconnectNotification")] {
+        if !Kit.instances_respond(d, sel(s)) { std.sys.Stdio.eprintln("Bluetooth: macOS has no $name") }
+    }
+    for (s, name) in [(c"start", "start"), (c"stop", "stop"), (c"setDelegate:", "setDelegate"), (c"replyUserConfirmation:", "replyUserConfirmation"), (c"replyPINCode:PINCode:", "replyPINCode")] {
+        if !Kit.instances_respond(Blue.pair_class(), sel(s)) { std.sys.Stdio.eprintln("Bluetooth pairing: macOS has no $name") }
+    }
+    std.sys.Stdio.eprintln("Bluetooth: methods checked")
+}
