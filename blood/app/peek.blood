@@ -26,8 +26,10 @@ priv struct Host {
     keys: Vec<u16>, buttons: Vec<u8>, at: objc.CgPoint, pointer: Option<Obj>, copies: i64, beat: u64
     /// Shortcuts that were off, and are on for the guest.
     lent: Vec<i32>, awake: Option<Obj>
-    /// The Space the guest picked, and how many more tries it gets.
-    going: Option<(u8, u32)>, drawing: bool
+    /// The Space the guest picked, the one we're swiping to, and whether pictures of them are on the way.
+    picked: Option<u8>, going: Option<autopair.Going>, drawing: bool
+    /// Which modifiers the guest holds.
+    modifiers: u64
 }
 /// We look at another Mac.
 priv struct View {
@@ -143,7 +145,7 @@ pub fn start_hosting(h: u64, from: str, wants: str) -> Result<str, str> needs { 
         let id = a.id()
         a.peek.host.push(Host {
             id, who: guest.name.clone(), size, listener, line: .None, made: .None, display: 0, stream: .None, encoder: .None
-            last: .None, last_at: 0, again: 0, whole: true, waiting: 0, sent: 0, keys: [], buttons: [], at: objc.CgPoint { x: 0.0, y: 0.0 }, pointer: .None, copies: 0, beat: 0, lent: [], awake: .None, going: .None, drawing: false
+            last: .None, last_at: 0, again: 0, whole: true, waiting: 0, sent: 0, keys: [], buttons: [], at: objc.CgPoint { x: 0.0, y: 0.0 }, pointer: .None, copies: 0, beat: 0, lent: [], awake: .None, picked: .None, going: .None, drawing: false, modifiers: 0
         })
         id
     }
@@ -479,11 +481,15 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
     match p {
         .StartOver => start_over(h)
         .ShowSpaces => draw_spaces(h)
-        .GoTo { space } => { with<()>(h) { mut a => for x in mut a.peek.host { x.going = .Some((space, 2)) } }; draw_spaces(h) }
+        .GoTo { space } => { with<()>(h) { mut a => for x in mut a.peek.host { x.picked = .Some(space) } }; draw_spaces(h) }
         .Copied { text } => { let n = put_copied(text); with<()>(h) { mut a => for x in mut a.peek.host { x.copies = n } } }
         .LetGo => let_go(h)
         .Key { code, down, flags } => {
-            with<()>(h) { mut a => for x in mut a.peek.host { x.keys.retain({ k => k != code }); if down && !autopair.is_modifier(code) { x.keys.push(code) } } }
+            with<()>(h) { mut a => for x in mut a.peek.host { x.keys.retain({ k => k != code })
+                if autopair.is_modifier(code) { x.modifiers = flags } else if down { x.keys.push(code) }
+                // The guest swipes too.
+                if down && code >= 123 && code <= 126 && flags & 0x40000 != 0 { x.going = .None }
+            } }
             press(code, down, flags)
         }
         .Mouse { how, button, clicks, x, y } => {
@@ -497,7 +503,7 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
                 }
                 .None
             }
-            click(how, if how == .Move { held } else { .Some(button) }, clicks, at)
+            click(how, if how == .Move { held } else { .Some(button) }, clicks, at, held_modifiers(h))
         }
         .Scroll { x, y, event } => {
             let d = Media.bytes_object(Kit.ns_data_class(), event, event.len())
@@ -578,34 +584,36 @@ priv fn thumbnail(pictures: Option<Obj>) -> Obj needs { Os } {
 priv fn spaces_drawn(h: u64, drawn: Obj, current: u64) needs { Os } {
     let pictures = [bytes_of(Kit.at(drawn, i)) for i in 0u64..Kit.count(drawn)]
     Kit.drop(drawn)
-    let to = with<Option<(u32, Obj, Option<(u8, u32)>)>>(h) { mut a =>
+    let t = now()
+    let to = with<Option<(u32, Obj, u64, u64)>>(h) { mut a =>
         for x in mut a.peek.host {
             x.drawing = false
             let l = x.line ?? return .None
-            let going = x.going
-            x.going = .None
-            if going is .Some((to, tries)) && to.to_u64() != current && to.to_u64() < pictures.len() && tries > 0 { x.going = .Some((to, tries - 1)) }
-            return .Some((x.id, l, x.going))
+            let from = autopair.space_now(x.going, current, t)
+            let to = from
+            if x.picked is .Some(p) && p.to_u64() < pictures.len() { to = p.to_u64() }
+            x.picked = .None
+            let steps = if to > from { to - from } else { from - to }
+            if steps > 0 { x.going = .Some(autopair.Going { to, until: t + steps * STEP + 2500 }) }
+            return .Some((x.id, l, from, to))
         }
         .None
     }
-    let .Some((id, line, going)) = to else { return }
-    if going is .Some((space, _)) {
-        // As with Control and an arrow key, which macOS animates and keeps count of.
-        let to = space.to_u64()
-        let (key, steps) = if to > current { (124u16, to - current) } else { (123u16, current - to) }
-        for i in 0u64..steps { in_ms(i * 150, Kit.plain_block() { if (with<bool>(h) { mut a => a.peek.hosts(id) }) { press(key, true, 0xA40000); press(key, false, 0xA40000) } }) }
-        in_ms(steps * 150 + 900, Kit.plain_block() { spaces_again(h, id) })
-        return
-    }
-    say_on(h, id, line, .Spaces { current: current.to_u8(), pictures }, false)
+    let .Some((id, line, from, to)) = to else { return }
+    // As with Control and an arrow key, which macOS animates and keeps count of.
+    let (key, steps) = if to > from { (124u16, to - from) } else { (123u16, from - to) }
+    for i in 0u64..steps { in_ms(i * STEP, Kit.plain_block() { if (with<bool>(h) { mut a => a.peek.hosts(id) }) { swipe(h, key) } }) }
+    say_on(h, id, line, .Spaces { current: to.to_u8(), pictures }, false)
 }
-priv fn spaces_again(h: u64, id: u32) needs { Os } {
-    if (with<bool>(h) { mut a => a.peek.hosts(id) && !a.peek.host.any({ x => x.drawing }) }) {
-        with<()>(h) { mut a => for x in mut a.peek.host { x.drawing = true } }
-        Kit.after(Kit.time(0, 0), Kit.any_queue(0, 0), h, Calls.spaces())
-    }
+const STEP: u64 = 150
+/// With Control let go at the end: it would turn the next click into a right click.
+priv fn swipe(h: u64, key: u16) needs { Os } {
+    press(59, true, 0x40101)
+    press(key, true, 0xA40101)
+    press(key, false, 0xA40101)
+    press(59, false, held_modifiers(h))
 }
+priv fn held_modifiers(h: u64) -> u64 needs { Os } { with<u64>(h) { mut a => for x in a.peek.host { return x.modifiers }; 0 } }
 
 priv fn start_over(h: u64) needs { Os } { with<()>(h) { mut a => for x in mut a.peek.host { x.whole = true } } }
 priv fn place(h: u64, x: u16, y: u16) -> objc.CgPoint needs { Os } {
@@ -619,13 +627,15 @@ priv fn press(code: u16, down: bool, flags: u64) needs { Os } {
     Media.post(0, e)
     Media.drop_ref(e)
 }
-priv fn click(how: autopair.MouseMove, button: Option<u8>, clicks: u8, at: objc.CgPoint) needs { Os } {
+priv fn click(how: autopair.MouseMove, button: Option<u8>, clicks: u8, at: objc.CgPoint, modifiers: u64) needs { Os } {
     let kind: u32 = match (how, button) {
         (.Move, .None) => 5, (.Move, .Some(0)) => 6, (.Move, .Some(1)) => 7, (.Move, .Some(_)) => 27
         (.Down, .Some(0)) => 1, (.Down, .Some(1)) => 3, (.Down, _) => 25
         (.Up, .Some(0)) => 2, (.Up, .Some(1)) => 4, (.Up, _) => 26
     }
     let .Some(e) = Media.mouse_event(0, kind, at, (button ?? 0).to_u32()) else { return }
+    // Otherwise it takes whatever macOS believes is held.
+    Media.set_event_flags(e, modifiers)
     if how != .Move { Media.set_event_number(e, 1, std.num.max(clicks, 1).to_i64()) }
     Media.post(0, e)
     Media.drop_ref(e)
@@ -633,12 +643,12 @@ priv fn click(how: autopair.MouseMove, button: Option<u8>, clicks: u8, at: objc.
 /// Nothing may stay pressed when the guest looks away or is gone.
 priv fn let_go(h: u64) needs { Os } {
     let (keys, buttons, at) = with<(Vec<u16>, Vec<u8>, objc.CgPoint)>(h) { mut a =>
-        for x in mut a.peek.host { return (std.mem.take(mut x.keys), std.mem.take(mut x.buttons), x.at) }
+        for x in mut a.peek.host { x.modifiers = 0; return (std.mem.take(mut x.keys), std.mem.take(mut x.buttons), x.at) }
         ([], [], objc.CgPoint { x: 0.0, y: 0.0 })
     }
     if !(with<bool>(h) { mut a => a.peek.hands }) { return }
     for k in keys { press(k, false, 0) }
-    for b in buttons { click(.Up, .Some(b), 1, at) }
+    for b in buttons { click(.Up, .Some(b), 1, at, 0) }
     for m in [55u16, 56, 58, 59] { press(m, false, 0) }
 }
 
@@ -832,7 +842,7 @@ const BAR: f64 = 52.0
 /// How far the picture moves down for the big Spaces, and how much the name and the way out need on either side.
 const PUSH: f64 = 102.0
 const ASIDE: f64 = 220.0
-/// The pointer passes the frame on its way to the menu bar. It has to stay for a moment.
+/// The pointer may only be passing. It has to stay for a moment.
 const DWELL: u64 = 160
 /// Where the picture goes in a window or screen of this size.
 priv fn inside(w: f64, h: f64) -> (f64, f64) { (w - EDGE * 2.0, h - EDGE - BAR) }
@@ -952,11 +962,11 @@ priv fn arrange(h: u64) needs { Os } {
         Media.set_opacity(t, if i == current { 1.0f32 } else if open { 0.75f32 } else { 0.6f32 })
     }
 }
-/// The Spaces grow while the pointer is above the picture, like the Dock.
-priv fn aim(h: u64, id: u32, line: Obj, top: f64) needs { Os } {
+/// The Spaces grow while the pointer is on them, like the Dock.
+priv fn aim(h: u64, id: u32, line: Obj, x: f64, y: f64, width: f64) needs { Os } {
     let turn = with<Option<u32>>(h) { mut a =>
         for v in mut a.peek.view {
-            let up = top < 0.0 && !v.held && v.tiles.len() > 1
+            let up = !v.held && autopair.wants_big(v.places(width), x, y, v.open)
             if up == v.aim { return .None }
             v.aim = up
             v.aims += 1
@@ -1009,7 +1019,7 @@ priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
     let from_top = b.size.height - p.y
     let (open, picked) = with<(bool, Option<u64>)>(h) { mut a => for v in a.peek.view { return (v.open, v.places(b.size.width).find_index({ t => t.has(p.x, from_top) })) }; (false, .None) }
     let (left, top) = (p.x - EDGE, from_top - BAR - (if open { PUSH } else { 0.0 }))
-    aim(h, id, line, top)
+    aim(h, id, line, p.x, from_top, b.size.width)
     let (wide, tall) = inside(b.size.width, b.size.height)
     let on = autopair.on_picture(left, top, wide, tall, size)
     if on.is_none() && !held {
@@ -1057,6 +1067,10 @@ priv fn modifier_down(code: u16, flags: u64) -> bool {
 pub fn pretend_point(h: u64, x: u64, y: u64) needs { Os } {
     let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line)) }; .None }
     if to is .Some((id, line)) { say_on(h, id, line, .Mouse { how: .Move, button: 0, clicks: 0, x: x.to_u16(), y: y.to_u16() }, false) }
+}
+pub fn pretend_look(h: u64) needs { Os } {
+    let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line)) }; .None }
+    if to is .Some((id, line)) { say_on(h, id, line, .ShowSpaces, false) }
 }
 pub fn pretend_space(h: u64, space: u64) needs { Os } {
     let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line)) }; .None }

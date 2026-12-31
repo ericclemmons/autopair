@@ -74,7 +74,7 @@ full-screen Space. It can be shut, as long as it's awake and on the same network
    go back and forth. **Stop Peeking at …** ends it, on either Mac.
 
 The other Mac's screen sits on a soft red background, with its name at the top left and a
-× to disconnect at the top right. Between them are its Spaces. Move the pointer up there
+× to disconnect at the top right. Between them are its Spaces. Point at them
 and they grow, and a click goes to one. The other Mac's screen takes on the size of the
 screen you look at it on, less the background.
 

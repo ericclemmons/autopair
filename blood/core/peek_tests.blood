@@ -60,6 +60,24 @@ test "the Spaces sit in the middle, and never on the name" {
     assert t.has(1720.0, 60.0)
     assert !t.has(1720.0, 160.0)
 }
+test "only a Space opens the Spaces, not the way to the menu bar" {
+    let small = tiles(3, 3440.0, 220.0, 2.4, false)
+    let large = tiles(3, 3440.0, 220.0, 2.4, true)
+    assert wants_big(small, 1720.0, 20.0, false)
+    // Beside them, and between them and the picture.
+    assert !wants_big(small, 600.0, 20.0, false)
+    assert !wants_big(small, 1720.0, 48.0, false)
+    // Once open: in a gap and at the top edge, but not on the picture.
+    assert wants_big(large, large[1].x - 7.0, 60.0, true)
+    assert wants_big(large, 1720.0, 0.0, true)
+    assert !wants_big(large, 1720.0, 153.0, true)
+    assert !wants_big(tiles(1, 3440.0, 220.0, 2.4, false), 1720.0, 20.0, false)
+}
+test "a swipe that isn't over counts as done" {
+    assert space_now(.Some(Going { to: 1, until: 500 }), 2, 400) == 1
+    assert space_now(.Some(Going { to: 1, until: 500 }), 2, 500) == 2
+    assert space_now(.None, 2, 0) == 2
+}
 test "each peek has a key of its own, and both Macs come to the same" {
     let a = Trusted { id: "A", name: "A", secret: [1u8, 2, 3] }
     let b = Trusted { id: "B", name: "B", secret: [1u8, 2, 3] }
