@@ -26,6 +26,8 @@ priv struct Host {
     keys: Vec<u16>, buttons: Vec<u8>, at: objc.CgPoint, pointer: Option<Obj>, copies: i64, beat: u64
     /// Shortcuts that were off, and are on for the guest.
     lent: Vec<i32>, awake: Option<Obj>
+    /// The Space the guest picked, and how many more tries it gets.
+    going: Option<(u8, u32)>, drawing: bool
 }
 /// We look at another Mac.
 priv struct View {
@@ -34,6 +36,10 @@ priv struct View {
     /// A mouse button went down on the picture and isn't up yet.
     held: bool
     modifiers: autopair.Modifiers
+    /// Behind the picture, for its shadow; and the other Mac's Spaces above it.
+    card: Option<Obj>, tiles: Vec<Obj>, current: u64, beat: u64
+    /// The Spaces are big, and the picture is pushed down. `aim` is where the pointer wants it.
+    open: bool, aim: bool, aims: u32
 }
 
 const PEEK_KIND: std.ffi.CStr = c"_autopair-peek._tcp"
@@ -137,7 +143,7 @@ pub fn start_hosting(h: u64, from: str, wants: str) -> Result<str, str> needs { 
         let id = a.id()
         a.peek.host.push(Host {
             id, who: guest.name.clone(), size, listener, line: .None, made: .None, display: 0, stream: .None, encoder: .None
-            last: .None, last_at: 0, again: 0, whole: true, waiting: 0, sent: 0, keys: [], buttons: [], at: objc.CgPoint { x: 0.0, y: 0.0 }, pointer: .None, copies: 0, beat: 0, lent: [], awake: .None
+            last: .None, last_at: 0, again: 0, whole: true, waiting: 0, sent: 0, keys: [], buttons: [], at: objc.CgPoint { x: 0.0, y: 0.0 }, pointer: .None, copies: 0, beat: 0, lent: [], awake: .None, going: .None, drawing: false
         })
         id
     }
@@ -467,11 +473,13 @@ const SCROLL_FIELDS: [u32; 11] = [88, 11, 12, 93, 94, 96, 97, 99, 100, 123, 137]
 /// What the guest does, done here.
 priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
     if !(with<bool>(h) { mut a => a.peek.hands }) {
-        match p { .Picture { .. } => (), .Mouse { how: .Move, .. } => (), .Copied { text } => log(h, "peek: they copied $text"), .Key { code, down, flags } => log(h, "peek: key $code ${if down { "down" } else { "up" }} $flags"), .StartOver => start_over(h), _ => log(h, "peek: they did something") }
+        match p { .Picture { .. } => (), .Mouse { how: .Move, .. } => (), .Copied { text } => log(h, "peek: they copied $text"), .Key { code, down, flags } => log(h, "peek: key $code ${if down { "down" } else { "up" }} $flags"), .StartOver => start_over(h), .ShowSpaces => draw_spaces(h), .GoTo { space } => log(h, "peek: they go to Space $space"), _ => log(h, "peek: they did something") }
         return
     }
     match p {
         .StartOver => start_over(h)
+        .ShowSpaces => draw_spaces(h)
+        .GoTo { space } => { with<()>(h) { mut a => for x in mut a.peek.host { x.going = .Some((space, 2)) } }; draw_spaces(h) }
         .Copied { text } => { let n = put_copied(text); with<()>(h) { mut a => for x in mut a.peek.host { x.copies = n } } }
         .LetGo => let_go(h)
         .Key { code, down, flags } => {
@@ -507,6 +515,98 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
         _ => ()
     }
 }
+
+// ── The Spaces of this Mac ──────────────────────────────────────────────────
+
+const THUMB: u64 = 280
+priv fn draw_spaces(h: u64) needs { Os } {
+    if !peeks_for_real(h) { made_up_spaces(h); return }
+    if (with<bool>(h) { mut a => for x in mut a.peek.host { return std.mem.replace(mut x.drawing, true) }; true }) { return }
+    Kit.after(Kit.time(0, 0), Kit.any_queue(0, 0), h, Calls.spaces())
+}
+priv fn made_up_spaces(h: u64) needs { Os } {
+    let to = with<Option<(u32, Obj)>>(h) { mut a => for x in a.peek.host { return .Some((x.id, x.line ?? return .None)) }; .None }
+    if to is .Some((id, line)) { say_on(h, id, line, .Spaces { current: 0, pictures: [[], []] }, false) }
+}
+/// On a thread of its own: a picture of every Space takes a tenth of a second.
+@c_fn("ap_spaces") pub fn spaces_cb(h: u64) {
+    provide { std.Unsafe } { provide { Private, Os } {
+        let pictures = Kit.new(Kit.array_class())
+        let current: u64 = 0
+        let (connect, list, take) = (Media.find(-2, c"CGSMainConnectionID"), Media.find(-2, c"CGSCopyManagedDisplaySpaces"), Media.find(-2, c"CGSHWCaptureSpace"))
+        if connect != 0 && list != 0 && take != 0 {
+            let c = Private.connection(connect)
+            if Private.all_spaces(list, c) is .Some(displays) {
+                if Kit.count(displays) > 0 {
+                    let d = Kit.at(displays, 0)
+                    let here = if Kit.get(d, ns("Current Space")) is .Some(s) { space_id(s) } else { 0 }
+                    if Kit.get(d, ns("Spaces")) is .Some(all) {
+                        for i in 0u64..std.num.min(Kit.count(all), 32) {
+                            let space = space_id(Kit.at(all, i))
+                            if space == here { current = i }
+                            Kit.push(pictures, thumbnail(Private.picture(take, c, space, 0)))
+                        }
+                    }
+                }
+                Kit.drop(displays)
+            }
+        }
+        in_ms(0, Kit.plain_block() { spaces_drawn(h, pictures, current) })
+    } }
+}
+priv fn space_id(s: Obj) -> u64 needs { Os } { if Kit.get(s, ns("id64")) is .Some(n) { Kit.u64_value(n) } else { 0 } }
+/// The first of the pictures, small. Empty if there is none.
+priv fn thumbnail(pictures: Option<Obj>) -> Obj needs { Os } {
+    let none = Kit.autorelease(Kit.new(Kit.ns_data_class()))
+    let .Some(all) = pictures else { return none }
+    defer Kit.drop(all)
+    if Kit.count(all) == 0 { return none }
+    let i = Kit.at(all, 0)
+    let tall = Media.image_height(i)
+    if tall == 0 { return none }
+    let w = std.num.clamp(Media.image_width(i) * THUMB / tall, 1, 2000)
+    let colors = Media.colors()
+    defer Media.drop_ref(colors)
+    let .Some(c) = Media.canvas(0, w, THUMB, 8, 0, colors, 5) else { return none }
+    defer Media.drop_ref(c)
+    Media.smooth(c, 3)
+    Media.draw(c, rect(0.0, 0.0, w.to_f64(), THUMB.to_f64()), i)
+    let .Some(small) = Media.drawn(c) else { return none }
+    defer Media.drop_ref(small)
+    Kit.encoded(Kit.autorelease(Media.bitmap_from(Kit.alloc(Media.bitmap_class()), small)), 3, Kit.dictionary(Kit.dictionary_class()))
+}
+priv fn spaces_drawn(h: u64, drawn: Obj, current: u64) needs { Os } {
+    let pictures = [bytes_of(Kit.at(drawn, i)) for i in 0u64..Kit.count(drawn)]
+    Kit.drop(drawn)
+    let to = with<Option<(u32, Obj, Option<(u8, u32)>)>>(h) { mut a =>
+        for x in mut a.peek.host {
+            x.drawing = false
+            let l = x.line ?? return .None
+            let going = x.going
+            x.going = .None
+            if going is .Some((to, tries)) && to.to_u64() != current && to.to_u64() < pictures.len() && tries > 0 { x.going = .Some((to, tries - 1)) }
+            return .Some((x.id, l, x.going))
+        }
+        .None
+    }
+    let .Some((id, line, going)) = to else { return }
+    if going is .Some((space, _)) {
+        // As with Control and an arrow key, which macOS animates and keeps count of.
+        let to = space.to_u64()
+        let (key, steps) = if to > current { (124u16, to - current) } else { (123u16, current - to) }
+        for i in 0u64..steps { in_ms(i * 150, Kit.plain_block() { if (with<bool>(h) { mut a => a.peek.hosts(id) }) { press(key, true, 0xA40000); press(key, false, 0xA40000) } }) }
+        in_ms(steps * 150 + 900, Kit.plain_block() { spaces_again(h, id) })
+        return
+    }
+    say_on(h, id, line, .Spaces { current: current.to_u8(), pictures }, false)
+}
+priv fn spaces_again(h: u64, id: u32) needs { Os } {
+    if (with<bool>(h) { mut a => a.peek.hosts(id) && !a.peek.host.any({ x => x.drawing }) }) {
+        with<()>(h) { mut a => for x in mut a.peek.host { x.drawing = true } }
+        Kit.after(Kit.time(0, 0), Kit.any_queue(0, 0), h, Calls.spaces())
+    }
+}
+
 priv fn start_over(h: u64) needs { Os } { with<()>(h) { mut a => for x in mut a.peek.host { x.whole = true } } }
 priv fn place(h: u64, x: u16, y: u16) -> objc.CgPoint needs { Os } {
     let b = Media.display_bounds(with<u32>(h) { mut a => for s in a.peek.host { return s.display }; 0 })
@@ -597,7 +697,7 @@ pub fn start_viewing(h: u64, with_: str, service: str) needs { Os } {
     let copies = Media.copies(Kit.pasteboard(Kit.pasteboard_class()))
     let id = with<u32>(h) { mut a =>
         let id = a.id()
-        a.peek.view.push(View { id, with: them.id.clone(), name: them.name.clone(), line, window: .None, layer: .None, events: .None, size: autopair.Size { w: 0, h: 0 }, format: .None, pointer: .None, copies, shown: 0, held: false, modifiers: autopair.Modifiers { waiting: [] } })
+        a.peek.view.push(View { id, with: them.id.clone(), name: them.name.clone(), line, window: .None, layer: .None, events: .None, size: autopair.Size { w: 0, h: 0 }, format: .None, pointer: .None, copies, shown: 0, held: false, modifiers: autopair.Modifiers { waiting: [] }, card: .None, tiles: [], current: 0, beat: 0, open: false, aim: false, aims: 0 })
         id
     }
     Kit.nw_connection_queue(line, Kit.main_queue())
@@ -625,6 +725,8 @@ priv fn beat_later(h: u64, id: u32) needs { Os } { in_ms(100, Kit.plain_block() 
 priv fn view_beat(h: u64, id: u32, line: Obj) needs { Os } {
     if !(with<bool>(h) { mut a => a.peek.view.any({ v => v.id == id }) }) { return }
     share_copied(h, id, line, false)
+    let ask = with<bool>(h) { mut a => for v in mut a.peek.view { v.beat += 1; return v.shown > 0 && v.beat % (if v.open { 2 } else { 6 }) == 0 }; false }
+    if ask { say_on(h, id, line, .ShowSpaces, false) }
     view_later(h, id, line)
 }
 priv fn share_copied(h: u64, id: u32, line: Obj, pasting: bool) needs { Os } {
@@ -654,6 +756,7 @@ priv fn show_peeked(h: u64, id: u32, line: Obj, p: autopair.Peeked) needs { Os }
             if was is .Some(o) { Kit.drop(o) }
         }
         .Copied { text } => if peeks_for_real(h) { let n = put_copied(text); with<()>(h) { mut a => for v in mut a.peek.view { v.copies = n } } }
+        .Spaces { current, pictures } => show_spaces(h, current.to_u64(), pictures)
         _ => ()
     }
 }
@@ -684,7 +787,7 @@ priv fn show_picture(h: u64, id: u32, line: Obj, size: autopair.Size, setup: [u8
     Media.show(layer, s)
     Media.drop_ref(s)
     let first = with<Option<str>>(h) { mut a => for v in mut a.peek.view { v.shown += 1; if v.shown == 1 { return .Some(v.name.clone()) } }; .None }
-    if first is .Some(name) { log(h, "peek: looking at $name, ${size.text()}") }
+    if first is .Some(name) { log(h, "peek: looking at $name, ${size.text()}"); say_on(h, id, line, .ShowSpaces, false) }
 }
 
 /// Everything from the keyboard and the mouse, as macOS numbers it.
@@ -697,7 +800,7 @@ priv fn open_window(h: u64, id: u32) needs { Os } {
     Media.set_released(w, false)
     Media.set_behavior(w, 128)
     Media.set_mouse_moved(w, true)
-    Media.set_background(w, Kit.gray(Kit.color_class(), 0.13, 1.0))
+    Media.set_background(w, color(0xA51C3F, 1.0))
     Media.set_appearance(w, Media.appearance(Media.appearance_class(), ns("NSAppearanceNameDarkAqua")))
     Kit.set_title(w, ns(name))
     Kit.set_delegate(w, .Some(me))
@@ -706,12 +809,12 @@ priv fn open_window(h: u64, id: u32) needs { Os } {
     let l = Kit.keep(Media.new_layer(Media.video_layer_class()))
     Media.set_gravity(l, ns("AVLayerVideoGravityResizeAspect"))
     Media.set_layer_resizing(l, 18)
-    frame_picture(v, l, name, me)
+    let card = frame_picture(v, l, name, me)
     let handler = Media.event_block { e => if typed(h, id, w, e) { .None } else { .Some(e) } }
     let events = Media.on_events(Media.event_class(), EVENTS, handler)
     objc.block_release(move handler)
     if events is .Some(x) { let _ = Kit.keep(x) }
-    with<()>(h) { mut a => for s in mut a.peek.view { s.window = .Some(w); s.layer = .Some(l); s.events = events } }
+    with<()>(h) { mut a => for s in mut a.peek.view { s.window = .Some(w); s.layer = .Some(l); s.card = .Some(card); s.events = events } }
     if !real { return }
     let app = Kit.app(Kit.app_class())
     // In the Dock and in Command-Tab for as long as it's open: that's the way back to it.
@@ -723,41 +826,156 @@ priv fn open_window(h: u64, id: u32) needs { Os } {
     if is_real(h) { Media.toggle_full(w, .None) }
 }
 
-/// A full screen looks just like this Mac's own. The frame says whose it is, and has the way out.
-const EDGE: f64 = 10.0
-const BAR: f64 = 38.0
+/// A full screen looks just like this Mac's own. The soft frame says whose it is, and has its Spaces and the way out.
+const EDGE: f64 = 24.0
+const BAR: f64 = 52.0
+/// How far the picture moves down for the big Spaces, and how much the name and the way out need on either side.
+const PUSH: f64 = 102.0
+const ASIDE: f64 = 220.0
+/// The pointer passes the frame on its way to the menu bar. It has to stay for a moment.
+const DWELL: u64 = 160
 /// Where the picture goes in a window or screen of this size.
 priv fn inside(w: f64, h: f64) -> (f64, f64) { (w - EDGE * 2.0, h - EDGE - BAR) }
+priv fn color(rgb: u32, alpha: f64) -> Obj needs { Os } {
+    Kit.rgb(Kit.color_class(), (rgb >> 16).to_f64() / 255.0, ((rgb >> 8) & 255).to_f64() / 255.0, (rgb & 255).to_f64() / 255.0, alpha)
+}
+priv fn glow(v: Obj, rgb: u32, x: f64, y: f64, wide: f64, tall: f64) needs { Os } {
+    let g = Media.new_layer(Media.gradient_class())
+    Media.set_gradient(g, ns("radial"))
+    let colors = Kit.array(Kit.array_class())
+    Kit.push(colors, Kit.cg_color(color(rgb, 1.0)))
+    Kit.push(colors, Kit.cg_color(color(rgb, 0.0)))
+    Media.set_colors(g, colors)
+    Media.set_middle(g, objc.CgPoint { x, y })
+    Media.set_reach(g, objc.CgPoint { x: x + wide, y: y + tall })
+    Kit.set_frame(g, Kit.bounds(v))
+    Media.set_layer_resizing(g, 18)
+    Media.add_layer(Media.layer(v), g)
+}
 
-priv fn frame_picture(v: Obj, picture: Obj, name: str, me: Obj) needs { Os } {
+priv fn frame_picture(v: Obj, picture: Obj, name: str, me: Obj) -> Obj needs { Os } {
     let b = Kit.bounds(v)
     let (w, h) = inside(b.size.width, b.size.height)
-    // Green as in Zoom. macOS's own shade, which follows Increase Contrast.
-    let green = Kit.cg_color(Kit.green(Kit.color_class()))
-    let ring = Media.new_layer(Media.plain_layer_class())
-    Kit.set_frame(ring, rect(EDGE - 2.0, EDGE - 2.0, w + 4.0, h + 4.0))
-    Media.set_layer_resizing(ring, 18)
-    Media.set_border(ring, 2.0)
-    Media.set_border_color(ring, green)
-    Media.set_glow_color(ring, green)
-    Media.set_glow(ring, 0.9f32)
-    Media.set_glow_radius(ring, 5.0)
-    Media.set_glow_offset(ring, objc.CgSize { width: 0.0, height: 0.0 })
-    Media.add_layer(Media.layer(v), ring)
+    // Blood's red, from coral to plum. The top stays deep, for the white words on it.
+    glow(v, 0x5B1147, 0.7, 0.0, 0.8, 0.9)
+    glow(v, 0xDC1F3A, 1.0, 0.55, 0.45, 0.8)
+    glow(v, 0xFF8F7A, 0.0, 0.2, 0.4, 0.6)
+    let card = Media.new_layer(Media.plain_layer_class())
+    Kit.set_frame(card, rect(EDGE, EDGE, w, h))
+    Media.set_layer_resizing(card, 18)
+    Media.set_layer_color(card, Kit.cg_color(Kit.gray(Kit.color_class(), 0.0, 1.0)))
+    Media.set_corners(card, 12.0)
+    Media.set_glow_color(card, Kit.cg_color(color(0x2A0010, 1.0)))
+    Media.set_glow(card, 0.55f32)
+    Media.set_glow_radius(card, 16.0)
+    Media.set_glow_offset(card, objc.CgSize { width: 0.0, height: -6.0 })
+    Media.add_layer(Media.layer(v), card)
+    Media.set_corners(picture, 12.0)
+    Media.set_clipped(picture, true)
     Kit.set_frame(picture, rect(EDGE, EDGE, w, h))
     Media.add_layer(Media.layer(v), picture)
 
-    let title = Kit.label(Kit.field_class(), ns("Viewing $name"))
-    Kit.set_font(title, Kit.digits_font(Kit.font_class(), 13.0, 0.3))
-    Kit.set_alignment(title, 1)
-    Kit.set_frame(title, rect(130.0, b.size.height - 27.0, b.size.width - 260.0, 18.0))
-    Kit.set_autoresizing(title, 10)
+    let white = Kit.gray(Kit.color_class(), 1.0, 1.0)
+    if Kit.symbol(Kit.image_class(), ns("drop.fill"), .None) is .Some(i) {
+        let drop = Media.image_view(Media.image_view_class(), i)
+        Media.set_tint(drop, white)
+        Kit.set_frame(drop, rect(EDGE + 2.0, b.size.height - 35.0, 14.0, 18.0))
+        Kit.set_autoresizing(drop, 12)
+        Media.add_view(v, drop)
+    }
+    let title = Kit.label(Kit.field_class(), ns(name))
+    Kit.set_font(title, Kit.digits_font(Kit.font_class(), 12.0, 0.3))
+    Media.set_text_color(title, white)
+    Kit.set_frame(title, rect(EDGE + 20.0, b.size.height - 34.0, ASIDE - EDGE - 30.0, 16.0))
+    Kit.set_autoresizing(title, 12)
     Media.add_view(v, title)
-    let leave = Media.new_button(Media.button_class(), ns("Disconnect"), me, sel(c"leave:"))
-    Kit.set_frame(leave, rect(b.size.width - EDGE - 100.0, b.size.height - 32.0, 100.0, 26.0))
-    Kit.set_autoresizing(leave, 9)
-    Media.add_view(v, leave)
+    if Kit.symbol(Kit.image_class(), ns("xmark.circle.fill"), .Some(ns("Disconnect"))) is .Some(i) {
+        let big = Kit.configured(i, Kit.symbol_size(Kit.symbol_class(), 18.0, 0.0)) ?? i
+        let leave = Media.new_button(Media.button_class(), big, me, sel(c"leave:"))
+        Media.set_bordered(leave, false)
+        Media.set_tint(leave, white)
+        Kit.set_tooltip(leave, ns("Disconnect"))
+        Kit.set_frame(leave, rect(b.size.width - EDGE - 28.0, b.size.height - 40.0, 28.0, 28.0))
+        Kit.set_autoresizing(leave, 9)
+        Media.add_view(v, leave)
+    }
+    card
 }
+
+priv fn show_spaces(h: u64, current: u64, pictures: Vec<Vec<u8>>) needs { Os } {
+    let (window, was) = with<(Option<Obj>, Vec<Obj>)>(h) { mut a => for v in a.peek.view { return (v.window, v.tiles.clone()) }; (.None, []) }
+    let .Some(w) = window else { return }
+    let tiles = was.clone()
+    if tiles.len() != pictures.len() {
+        for t in was { Media.remove_layer(t) }
+        tiles = [new_tile(Media.content_view(w)) for _ in pictures]
+        log(h, "peek: ${pictures.len()} Spaces there")
+    }
+    for i in 0u64..pictures.len() {
+        if pictures[i].is_empty() { continue }
+        let d = Media.bytes_object(Kit.ns_data_class(), pictures[i], pictures[i].len())
+        if Media.init_image(Kit.alloc(Kit.image_class()), d) is .Some(image) { Media.set_contents(tiles[i], .Some(image)); Kit.drop(image) }
+    }
+    with<()>(h) { mut a => for v in mut a.peek.view { v.tiles = tiles.clone(); v.current = current } }
+    arrange(h)
+}
+priv fn new_tile(v: Obj) -> Obj needs { Os } {
+    let t = Media.new_layer(Media.plain_layer_class())
+    Media.set_layer_color(t, Kit.cg_color(color(0x2A0010, 0.5)))
+    Media.set_contents_gravity(t, ns("resizeAspectFill"))
+    Media.set_clipped(t, true)
+    Media.set_layer_resizing(t, 13)
+    Media.add_layer(Media.layer(v), t)
+    t
+}
+priv fn View.places(v: View, width: f64) -> Vec<autopair.Tile> {
+    autopair.tiles(v.tiles.len(), width, ASIDE, v.size.w.to_f64() / std.num.max(v.size.h, 1).to_f64(), v.open)
+}
+/// Puts the picture and the Spaces where they belong now. Core Animation moves them there.
+priv fn arrange(h: u64) needs { Os } {
+    let window = with<Option<Obj>>(h) { mut a => for v in a.peek.view { return v.window }; .None }
+    let .Some(w) = window else { return }
+    let b = Kit.bounds(Media.content_view(w))
+    let state = with<Option<(Vec<Obj>, Vec<autopair.Tile>, u64, bool, Option<Obj>, Option<Obj>)>>(h) { mut a =>
+        for v in a.peek.view { return .Some((v.tiles.clone(), v.places(b.size.width), v.current, v.open, v.card, v.layer)) }
+        .None
+    }
+    let .Some((tiles, places, current, open, card, layer)) = state else { return }
+    let (wide, tall) = inside(b.size.width, b.size.height)
+    for l in [card, layer] { if l is .Some(x) { Kit.set_frame(x, rect(EDGE, if open { EDGE - PUSH } else { EDGE }, wide, tall)) } }
+    for i in 0u64..tiles.len() {
+        let (t, p) = (tiles[i], places[i])
+        Kit.set_frame(t, rect(p.x, b.size.height - p.y - p.h, p.w, p.h))
+        Media.set_corners(t, if open { 9.0 } else { 5.0 })
+        Media.set_border(t, if i == current { if open { 3.0 } else { 1.5 } } else { 0.0 })
+        Media.set_border_color(t, Kit.cg_color(Kit.gray(Kit.color_class(), 1.0, 1.0)))
+        Media.set_opacity(t, if i == current { 1.0f32 } else if open { 0.75f32 } else { 0.6f32 })
+    }
+}
+/// The Spaces grow while the pointer is above the picture, like the Dock.
+priv fn aim(h: u64, id: u32, line: Obj, top: f64) needs { Os } {
+    let turn = with<Option<u32>>(h) { mut a =>
+        for v in mut a.peek.view {
+            let up = top < 0.0 && !v.held && v.tiles.len() > 1
+            if up == v.aim { return .None }
+            v.aim = up
+            v.aims += 1
+            return .Some(v.aims)
+        }
+        .None
+    }
+    let .Some(n) = turn else { return }
+    in_ms(DWELL, Kit.plain_block() {
+        let moved = with<Option<bool>>(h) { mut a => for v in mut a.peek.view { if v.id == id && v.aims == n && v.open != v.aim { v.open = v.aim; return .Some(v.open) } }; .None }
+        if moved is .Some(open) { arrange(h); if open { say_on(h, id, line, .ShowSpaces, false) } }
+    })
+}
+priv fn go_to(h: u64, id: u32, line: Obj, space: u64) needs { Os } {
+    with<()>(h) { mut a => for v in mut a.peek.view { v.current = space } }
+    arrange(h)
+    say_on(h, id, line, .GoTo { space: space.to_u8() }, false)
+}
+
 @c_fn("ap_leave") pub fn leave_cb(this: Obj, cmd: objc.ObjcSel, button: Obj) {
     provide { Os } { let h = home_of(this); in_ms(1, Kit.plain_block() { stop_viewing(h, "disconnected in the window") }) }
 }
@@ -788,10 +1006,14 @@ priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
     let b = Kit.bounds(Media.content_view(w))
     let how: autopair.MouseMove = match kind { 1 | 3 | 25 => .Down, 2 | 4 | 26 => .Up, _ => .Move }
     // AppKit counts from the bottom.
-    let (left, top) = (p.x - EDGE, b.size.height - p.y - BAR)
+    let from_top = b.size.height - p.y
+    let (open, picked) = with<(bool, Option<u64>)>(h) { mut a => for v in a.peek.view { return (v.open, v.places(b.size.width).find_index({ t => t.has(p.x, from_top) })) }; (false, .None) }
+    let (left, top) = (p.x - EDGE, from_top - BAR - (if open { PUSH } else { 0.0 }))
+    aim(h, id, line, top)
     let (wide, tall) = inside(b.size.width, b.size.height)
     let on = autopair.on_picture(left, top, wide, tall, size)
     if on.is_none() && !held {
+        if kind == 1 && picked is .Some(space) { go_to(h, id, line, space); return true }
         // The frame is this Mac's. The other one's pointer waits at the nearest edge.
         if kind == 5 && autopair.near_picture(left, top, wide, tall, size) is .Some((x, y)) {
             Media.set_cursor(Media.arrow(Media.cursor_class()))
@@ -835,6 +1057,10 @@ priv fn modifier_down(code: u16, flags: u64) -> bool {
 pub fn pretend_point(h: u64, x: u64, y: u64) needs { Os } {
     let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line)) }; .None }
     if to is .Some((id, line)) { say_on(h, id, line, .Mouse { how: .Move, button: 0, clicks: 0, x: x.to_u16(), y: y.to_u16() }, false) }
+}
+pub fn pretend_space(h: u64, space: u64) needs { Os } {
+    let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line)) }; .None }
+    if to is .Some((id, line)) { go_to(h, id, line, space) }
 }
 pub fn pretend_press(h: u64, code: u64) needs { Os } {
     let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line)) }; .None }
