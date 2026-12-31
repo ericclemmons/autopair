@@ -88,6 +88,8 @@ pairing.unpaired = true
 async function moving({ a, b, has, until, stays }) {
   await a.tell("display:on")
   await until("A gets a display and owns the keyboard", () => a.status === "Devices connected")
+  await a.tell("link:")
+  await until("A hears about Bluetooth on another thread, and lives", () => a.log.includes("Bluetooth: links moved"))
   await a.tell("display:off")
   await stays("no Mac wants the keyboard, so A keeps it", () => has() === "A", 3)
   await b.tell("display:on")

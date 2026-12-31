@@ -15,6 +15,28 @@ bundle() { # bundle <name>
   cp ../Info.plist "$out/Contents/Info.plist"
   cp ../AppIcon.icns "$out/Contents/Resources/AppIcon.icns"
 }
+# Opened at login and after a crash. Not in development builds, which would come back when they shouldn't.
+login_item() {
+  id=$(plutil -extract CFBundleIdentifier raw "$out/Contents/Info.plist")
+  mkdir -p "$out/Contents/Library/LaunchAgents"
+  plutil -insert AutoPairLoginItem -string yes "$out/Contents/Info.plist"
+  cat > "$out/Contents/Library/LaunchAgents/$id.agent.plist" <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$id.agent</string>
+  <key>BundleProgram</key><string>Contents/MacOS/AutoPair</string>
+  <key>ProgramArguments</key><array><string>AutoPair</string><string>--at-login</string></array>
+  <key>AssociatedBundleIdentifiers</key><string>$id</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict>
+</plist>
+END
+}
 # Without the Bluetooth entitlement macOS kills the app as soon as it touches Bluetooth, in development builds too.
 sign() { codesign --force --options runtime --entitlements ../AutoPair.entitlements --sign "$1" "$out"; codesign --verify --strict "$out"; }
 
@@ -32,6 +54,7 @@ app)
   ;;
 release)
   bundle AutoPair
+  login_item
   strip "$out/Contents/MacOS/AutoPair"
   sign "${CODESIGN_IDENTITY:--}"
   ;;

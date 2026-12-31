@@ -16,12 +16,14 @@ pub extern service Calls {
     @c_symbol("ap_pair_confirm") fn pair_confirm() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, i32) -> ()>
     @c_symbol("ap_pair_pin") fn pair_pin() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_pair_ended") fn pair_ended() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, i32) -> ()>
+    @c_symbol("ap_elsewhere") fn elsewhere() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("ap_displays") fn displays() -> std.ffi.CFn<fn(u32, u32, u64) -> ()>
     @c_symbol("ap_hardware") fn hardware() -> std.ffi.CFn<fn(u64, u32) -> ()>
     @c_symbol("ap_power") fn power() -> std.ffi.CFn<fn(u64, u32, u32, i64) -> ()>
     @c_symbol("ap_frame") fn frame() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Obj, i64) -> ()>
     @c_symbol("ap_stream_ended") fn stream_ended() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Option<Obj>) -> ()>
     @c_symbol("ap_window_closed") fn window_closed() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_leave") fn leave() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_window_behind") fn window_behind() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_listen") fn listen() -> std.ffi.CFn<fn(u64) -> ()>
     fn method0(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
@@ -48,6 +50,7 @@ pub fn make_classes() needs { Os } {
         && Media.method_frame(c, sel(c"stream:didOutputSampleBuffer:ofType:"), Calls.frame(), c"v@:@^vq")
         && Kit.method2(c, sel(c"stream:didStopWithError:"), Calls.stream_ended(), two)
         && Kit.method(c, sel(c"windowWillClose:"), Calls.window_closed(), one)
+        && Kit.method(c, sel(c"leave:"), Calls.leave(), one)
         && Kit.method(c, sel(c"windowDidResignKey:"), Calls.window_behind(), one)
     assert ok
     for p in [c"SCStreamOutput", c"SCStreamDelegate", c"NSWindowDelegate"] { if Media.protocol(p) is .Some(x) { let _ = Media.add_protocol(c, x) } }
@@ -118,6 +121,7 @@ pub fn fill(h: u64, menu: Obj) needs { Os } {
     Kit.clear(menu)
     let status = with<str>(h) { mut a => "${a.title}: ${a.status()}" }
     Kit.add_item(menu, item(status, "", h))
+    if (with<bool>(h) { mut a => a.crashed }) { Kit.add_item(menu, item("Crashed and reopened. The diagnostics say why", "", h)) }
     line(menu)
 
     let saved = with<Vec<str>>(h) { mut a => [s.address.clone() for s in a.saved] }
@@ -386,6 +390,8 @@ priv fn pretend(h: u64, lever: str, to: str) needs { Os } {
         "show-code" => { let code = new_code(h); log(h, "code $code") }
         "menu" => { let m = new_menu(); fill(h, m); log(h, "menu\n${outline(m, 0)}") }
         "row" => picture(h, to)
+        // As macOS does it: on a thread that isn't ours.
+        "link" => Kit.after(Kit.time(0, 0), Kit.any_queue(0, 0), h, Calls.elsewhere())
         "point" => pretend_point(h, std.text.parse_u64(to) ?? 0, std.text.parse_u64(to) ?? 0)
         "press" => pretend_press(h, std.text.parse_u64(to) ?? 0)
         _ => log(h, "I don't know '$lever'")

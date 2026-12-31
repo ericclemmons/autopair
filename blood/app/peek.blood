@@ -31,6 +31,8 @@ priv struct Host {
 priv struct View {
     id: u32, with: str, name: str, line: Obj, window: Option<Obj>, layer: Option<Obj>, events: Option<Obj>
     size: autopair.Size, format: Option<Obj>, pointer: Option<Obj>, copies: i64, shown: u64
+    /// A mouse button went down on the picture and isn't up yet.
+    held: bool
 }
 
 const PEEK_KIND: std.ffi.CStr = c"_autopair-peek._tcp"
@@ -559,7 +561,9 @@ pub fn peek_at(h: u64, id: str) needs { Os } {
     let size = autopair.Size { w: 1920, h: 1080 }
     if Media.main_screen(Kit.screen_class()) is .Some(s) {
         let f = Media.frame(s)
-        size = autopair.Size.read("${f.size.width.to_u64()}x${f.size.height.to_u64()}") ?? size
+        // A full screen begins below the camera.
+        let (w, tall) = inside(f.size.width, f.size.height - Media.safe_area(s).origin.x)
+        size = autopair.Size.read("${w.to_u64()}x${tall.to_u64()}") ?? size
     }
     ask_to_peek(h, id, size)
 }
@@ -582,7 +586,7 @@ pub fn start_viewing(h: u64, with_: str, service: str) needs { Os } {
     let copies = Media.copies(Kit.pasteboard(Kit.pasteboard_class()))
     let id = with<u32>(h) { mut a =>
         let id = a.id()
-        a.peek.view.push(View { id, with: them.id.clone(), name: them.name.clone(), line, window: .None, layer: .None, events: .None, size: autopair.Size { w: 0, h: 0 }, format: .None, pointer: .None, copies, shown: 0 })
+        a.peek.view.push(View { id, with: them.id.clone(), name: them.name.clone(), line, window: .None, layer: .None, events: .None, size: autopair.Size { w: 0, h: 0 }, format: .None, pointer: .None, copies, shown: 0, held: false })
         id
     }
     Kit.nw_connection_queue(line, Kit.main_queue())
@@ -673,7 +677,8 @@ priv fn open_window(h: u64, id: u32) needs { Os } {
     Media.set_released(w, false)
     Media.set_behavior(w, 128)
     Media.set_mouse_moved(w, true)
-    Media.set_background(w, Kit.gray(Kit.color_class(), 0.0, 1.0))
+    Media.set_background(w, Kit.gray(Kit.color_class(), 0.13, 1.0))
+    Media.set_appearance(w, Media.appearance(Media.appearance_class(), ns("NSAppearanceNameDarkAqua")))
     Kit.set_title(w, ns(name))
     Kit.set_delegate(w, .Some(me))
     let v = Media.content_view(w)
@@ -681,8 +686,7 @@ priv fn open_window(h: u64, id: u32) needs { Os } {
     let l = Kit.keep(Media.new_layer(Media.video_layer_class()))
     Media.set_gravity(l, ns("AVLayerVideoGravityResizeAspect"))
     Media.set_layer_resizing(l, 18)
-    Kit.set_frame(l, Kit.bounds(v))
-    Media.add_layer(Media.layer(v), l)
+    frame_picture(v, l, name, me)
     let handler = Media.event_block { e => if typed(h, id, w, e) { .None } else { .Some(e) } }
     let events = Media.on_events(Media.event_class(), EVENTS, handler)
     objc.block_release(move handler)
@@ -699,12 +703,51 @@ priv fn open_window(h: u64, id: u32) needs { Os } {
     if is_real(h) { Media.toggle_full(w, .None) }
 }
 
+/// A full screen looks just like this Mac's own. The frame says whose it is, and has the way out.
+const EDGE: f64 = 10.0
+const BAR: f64 = 38.0
+/// Where the picture goes in a window or screen of this size.
+priv fn inside(w: f64, h: f64) -> (f64, f64) { (w - EDGE * 2.0, h - EDGE - BAR) }
+
+priv fn frame_picture(v: Obj, picture: Obj, name: str, me: Obj) needs { Os } {
+    let b = Kit.bounds(v)
+    let (w, h) = inside(b.size.width, b.size.height)
+    // Green as in Zoom. macOS's own shade, which follows Increase Contrast.
+    let green = Kit.cg_color(Kit.green(Kit.color_class()))
+    let ring = Media.new_layer(Media.plain_layer_class())
+    Kit.set_frame(ring, rect(EDGE - 2.0, EDGE - 2.0, w + 4.0, h + 4.0))
+    Media.set_layer_resizing(ring, 18)
+    Media.set_border(ring, 2.0)
+    Media.set_border_color(ring, green)
+    Media.set_glow_color(ring, green)
+    Media.set_glow(ring, 0.9f32)
+    Media.set_glow_radius(ring, 5.0)
+    Media.set_glow_offset(ring, objc.CgSize { width: 0.0, height: 0.0 })
+    Media.add_layer(Media.layer(v), ring)
+    Kit.set_frame(picture, rect(EDGE, EDGE, w, h))
+    Media.add_layer(Media.layer(v), picture)
+
+    let title = Kit.label(Kit.field_class(), ns("Viewing $name"))
+    Kit.set_font(title, Kit.digits_font(Kit.font_class(), 13.0, 0.3))
+    Kit.set_alignment(title, 1)
+    Kit.set_frame(title, rect(130.0, b.size.height - 27.0, b.size.width - 260.0, 18.0))
+    Kit.set_autoresizing(title, 10)
+    Media.add_view(v, title)
+    let leave = Media.new_button(Media.button_class(), ns("Disconnect"), me, sel(c"leave:"))
+    Kit.set_frame(leave, rect(b.size.width - EDGE - 100.0, b.size.height - 32.0, 100.0, 26.0))
+    Kit.set_autoresizing(leave, 9)
+    Media.add_view(v, leave)
+}
+@c_fn("ap_leave") pub fn leave_cb(this: Obj, cmd: objc.ObjcSel, button: Obj) {
+    provide { Os } { let h = home_of(this); in_ms(1, Kit.plain_block() { stop_viewing(h, "disconnected in the window") }) }
+}
+
 /// Sends what is typed and clicked in the window. `false` leaves it to macOS.
 priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
     let .Some(there) = Media.event_window(e) else { return false }
     if there != w { return false }
-    let state = with<Option<(Obj, autopair.Size, Option<Obj>)>>(h) { mut a => for v in a.peek.view { if v.id == id { return .Some((v.line, v.size, v.pointer)) } }; .None }
-    let .Some((line, size, pointer)) = state else { return false }
+    let state = with<Option<(Obj, autopair.Size, Option<Obj>, bool)>>(h) { mut a => for v in a.peek.view { if v.id == id { return .Some((v.line, v.size, v.pointer, v.held)) } }; .None }
+    let .Some((line, size, pointer, held)) = state else { return false }
     let kind = Media.event_kind(e)
     if kind >= 10 && kind <= 12 {
         let code = Media.event_code(e)
@@ -716,7 +759,19 @@ priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
     let b = Kit.bounds(Media.content_view(w))
     let how: autopair.MouseMove = match kind { 1 | 3 | 25 => .Down, 2 | 4 | 26 => .Up, _ => .Move }
     // AppKit counts from the bottom.
-    let .Some((x, y)) = autopair.on_picture(p.x, b.size.height - p.y, b.size.width, b.size.height, size) else { return false }
+    let (left, top) = (p.x - EDGE, b.size.height - p.y - BAR)
+    let (wide, tall) = inside(b.size.width, b.size.height)
+    let on = autopair.on_picture(left, top, wide, tall, size)
+    if on.is_none() && !held {
+        // The frame is this Mac's. The other one's pointer waits at the nearest edge.
+        if kind == 5 && autopair.near_picture(left, top, wide, tall, size) is .Some((x, y)) {
+            Media.set_cursor(Media.arrow(Media.cursor_class()))
+            say_on(h, id, line, .Mouse { how: .Move, button: 0, clicks: 0, x, y }, false)
+        }
+        return false
+    }
+    let .Some((x, y)) = autopair.near_picture(left, top, wide, tall, size) else { return false }
+    if how != .Move { with<()>(h) { mut a => for v in mut a.peek.view { v.held = how == .Down } } }
     if pointer is .Some(c) { Media.set_cursor(c) }
     if kind == 22 {
         let .Some(raw) = Media.event_raw(e) else { return true }
