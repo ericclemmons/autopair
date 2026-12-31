@@ -218,6 +218,18 @@ pub extern service Kit {
     fn allow_power_change(root: u32, token: i64) -> i32 = "IOAllowPowerChange"
     fn power_sources() -> Option<Obj> = "IOPSCopyPowerSourcesInfo"
     fn power_source(info: Obj) -> Option<Obj> = "IOPSGetProvidingPowerSourceType"
+    fn power_loop(f: std.ffi.CFn<fn(u64) -> ()>, ctx: u64) -> Option<Obj> = "IOPSNotificationCreateRunLoopSource"
+    fn main_loop() -> Obj = "CFRunLoopGetMain"
+    fn add_source(loop_: Obj, source: Obj, mode: Obj) = "CFRunLoopAddSource"
+    fn service(port: u32, move match_: Obj) -> u32 = "IOServiceGetMatchingService"
+    fn power_line(port: u32) -> u32 = "IOPMFindPowerManagement"
+    fn tell_power(line: u32, what: u32, @ptr input: [u64], inputs: u32, output: u64, mut outputs: u32) -> i32 = "IOConnectCallScalarMethod"
+    fn close_line(line: u32) -> i32 = "IOServiceClose"
+    fn hold(kind: Obj, level: u32, why: Obj, mut id: u32) -> i32 = "IOPMAssertionCreateWithName"
+    fn let_go(id: u32) -> i32 = "IOPMAssertionRelease"
+    @objc_class("NSNotificationCenter") fn news_class() -> objc.ObjcClass
+    @objc("defaultCenter") fn news(c: objc.ObjcClass) -> Obj
+    @objc("addObserver:selector:name:object:") fn listen_for(c: Obj, me: Obj, s: objc.ObjcSel, name: Obj, from: Option<Obj>)
 
     // The local network
     @c_symbol("_nw_parameters_configure_protocol_disable") fn nw_off() -> std.ffi.Ptr<u64>

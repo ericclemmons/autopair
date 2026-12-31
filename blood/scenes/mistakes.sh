@@ -35,3 +35,8 @@ one 17 "a window that was full screen comes back small" lend.blood 's/full: h\.s
 one 18 "an old answer counts for a new recording" lend.blood 's/if turn == l\.turn \&\& /if /' &
 one 19 "nobody notices that the window was closed" lend.blood 's/l\.out\.push\(\.Check\)/{}/' &
 wait
+one 20 "macOS forgets about the lid, and nobody says it again" awake.blood 's/if plugged \|\| a\.lid_counts/if a.lid_counts/' &
+one 21 "stays awake on battery" awake.blood 's/see\.plugged == \.Some\(true\)/true/' &
+one 22 "falls asleep in the middle of an update" awake.blood 's/if see\.shut \|\| /if /' &
+one 23 "falls asleep as nobody uses it" awake.blood 's/let busy = plugged && see\.shut/let busy = false/' &
+wait

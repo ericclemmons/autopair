@@ -1,0 +1,85 @@
+/// A Mac with a lid and a charger, on the real `core` and a made-up macOS. Random orders of what can happen to it.
+namespace scenes
+
+const LOOKS: u64 = 5
+@derive(Copy) priv struct Laptop {
+    awake: autopair.Awake, plugged: bool, shut: bool, running: bool
+    /// What macOS knows: whether the lid counts, and whether something keeps the Mac busy.
+    lid_counts: bool, busy: bool, asleep: bool, idle: u64, sleeps: u64
+}
+@derive(Copy, Eq, Show) enum Happens { PlugIn, Unplug, Shut, Open, Forget, Crash, Update, Wait(u64) }
+
+priv fn laptop() -> Laptop {
+    let l = Laptop { awake: autopair.Awake.new(), plugged: true, shut: false, running: true, lid_counts: true, busy: false, asleep: false, idle: 0, sleeps: 0 }
+    l.look()
+    l
+}
+priv fn Laptop.sleep(mut l: Laptop) { if !l.asleep { l.asleep = true; l.sleeps += 1 } }
+priv fn Laptop.see(l: Laptop) -> autopair.Lid { autopair.Lid { plugged: .Some(l.plugged), shut: l.shut } }
+priv fn Laptop.does(mut l: Laptop, all: Vec<autopair.AwakeEffect>) {
+    for x in all {
+        match x {
+            // As XNU has it: taken back while the lid is shut, the lid counts at once.
+            .LidCounts(yes) => { let was = l.lid_counts; l.lid_counts = yes; if yes && !was && l.shut { l.sleep() } }
+            .Busy(yes) => l.busy = yes
+        }
+    }
+}
+/// A sleeping Mac runs nothing.
+priv fn Laptop.look(mut l: Laptop) { if l.running && !l.asleep { l.does(l.awake.step(l.see())) } }
+priv fn Laptop.start(mut l: Laptop) { l.awake = autopair.Awake.new(); l.running = true; l.look() }
+priv fn Laptop.turn(mut l: Laptop, x: Happens) {
+    match x {
+        .PlugIn => { l.plugged = true; l.look() }
+        .Unplug => { l.plugged = false; l.look() }
+        .Shut => if !l.shut { l.shut = true; if l.lid_counts { l.sleep() } }
+        .Open => { l.shut = false; l.asleep = false; l.idle = 0; l.look() }
+        .Forget => if !l.shut { l.lid_counts = true }
+        .Crash => if !l.asleep { l.busy = false; l.start() }
+        .Update => if !l.asleep { l.does(l.awake.end(l.see())); l.busy = false; l.start() }
+        .Wait(seconds) => for _ in 0u64..seconds / LOOKS {
+            l.look()
+            l.idle += LOOKS
+            if l.shut && !l.busy && l.idle > 600 { l.sleep() }
+        }
+    }
+}
+priv fn any_happening(mut t: std.Tape) -> Happens {
+    match t.pick(11) {
+        0 | 1 => .PlugIn, 2 | 3 => .Unplug, 4 | 5 => .Shut, 6 => .Open, 7 => .Forget, 8 => .Crash, 9 => .Update
+        _ => .Wait([5u64, 60, 3600][t.pick(3)])
+    }
+}
+priv fn any_day(mut t: std.Tape, mut reach: verify.ReachTracker) -> verify.Check {
+    let l = laptop()
+    for _ in 0u64..3 + t.pick(20) {
+        let x = any_happening(mut t)
+        let (sleeps, was_plugged) = (l.sleeps, l.plugged)
+        // macOS may have forgotten a moment ago; AutoPair looks again within seconds.
+        if x == .Shut { l.turn(.Wait(LOOKS)) }
+        l.turn(x)
+        let slept = l.sleeps > sleeps
+        let _ = reach.always("plugged in, it never falls asleep", !(slept && l.plugged && was_plugged))
+        let _ = reach.always("shut and on battery, it sleeps", !(l.shut && !l.plugged) || l.asleep)
+        let _ = reach.always("open and on battery, it does as macOS likes", l.shut || l.plugged || (l.lid_counts && !l.busy))
+        let _ = reach.sometimes("it stays awake with the lid shut", l.shut && !l.asleep && x == .Wait(3600))
+        let _ = reach.sometimes("it falls asleep when it's unplugged", slept && x == .Unplug)
+    }
+    .Pass
+}
+test "every order of lid and charger keeps the rules" (seed: u64) {
+    let proof = verify.simulate("awake", .{ seed: seed + 1, trials: 2000, max_steps: 128 }) { mut t, mut reach => any_day(mut t, mut reach) }
+    proof.assert_ok()
+}
+test "shut for the night on its charger, then taken along" {
+    let l = laptop()
+    for x in [Happens.Shut, .Wait(36_000)] { l.turn(x) }
+    assert !l.asleep
+    l.turn(.Unplug)
+    assert l.asleep
+}
+test "updated while it's shut" {
+    let l = laptop()
+    for x in [Happens.Shut, .Wait(60), .Update, .Wait(3600)] { l.turn(x) }
+    assert !l.asleep && l.sleeps == 0
+}

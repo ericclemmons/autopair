@@ -104,8 +104,9 @@ a monitor gets a virtual display of your screen's size while you look, and its o
 shows the same. Pictures and keys travel over TLS, under a new key for each connection that is made
 from the secret the two Macs got when they were paired.
 
-A shut Mac without a monitor falls asleep, and AutoPair doesn't prevent that yet:
-`sudo pmset -a disablesleep 1` does, also on battery.
+While AutoPair runs, a Mac that's plugged in stays awake with its lid shut, with or without a
+monitor. On battery it sleeps as usual, also when you unplug it while it's shut. That needs no
+password, and choosing **Quit AutoPair** ends it.
 
 ## From the command line
 

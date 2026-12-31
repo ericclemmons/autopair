@@ -150,3 +150,78 @@ pub fn allow_sleep(h: u64) needs { Os } {
     log(h, "sleep: go ahead")
     if token is .Some(t) { let _ = Kit.allow_power_change(root, t) }
 }
+
+// ── The lid ─────────────────────────────────────────────────────────────────
+
+/// `kPMSetClamshellSleepState`: whether shutting the lid puts the Mac to sleep. It needs no password, unlike `pmset disablesleep`, and is gone after a restart.
+const LID_SLEEP: u32 = 12
+const LOOK_EVERY: u64 = 5000
+
+pub fn watch_lid(h: u64, me: Obj) needs { Os } {
+    if is_real(h) && Kit.power_loop(Calls.charger(), h) is .Some(s) { Kit.add_source(Kit.main_loop(), s, ns("kCFRunLoopDefaultMode")) }
+    Kit.listen_for(Kit.news(Kit.news_class()), me, sel(c"ending:"), ns("NSApplicationWillTerminateNotification"), .None)
+    look_at_lid(h)
+}
+priv fn look_at_lid(h: u64) needs { Os } {
+    stay_awake(h)
+    in_ms(LOOK_EVERY, Kit.plain_block() { look_again(h) })
+}
+priv fn look_again(h: u64) needs { Os } { look_at_lid(h) }
+@c_fn("ap_charger") pub fn charger_cb(h: u64) { provide { Os } { stay_awake(h) } }
+@c_fn("ap_ending") pub fn ending_cb(this: Obj, cmd: objc.ObjcSel, note: Obj) {
+    provide { Os } {
+        let h = home_of(this)
+        let see = lid(h)
+        keep_awake(h, with<Vec<autopair.AwakeEffect>>(h) { mut a => a.awake.end(see) })
+    }
+}
+pub fn stay_awake(h: u64) needs { Os } {
+    let see = lid(h)
+    keep_awake(h, with<Vec<autopair.AwakeEffect>>(h) { mut a => a.awake.step(see) })
+}
+priv fn lid(h: u64) -> autopair.Lid needs { Os } {
+    let (real, power, shut) = with<(bool, Option<bool>, bool)>(h) { mut a => (a.real, a.pretend.power, a.pretend.shut) }
+    if real { autopair.Lid { plugged: external_power(), shut: is_shut() } } else { autopair.Lid { plugged: power, shut } }
+}
+priv fn power_domain() -> u32 needs { Os } { Kit.service(0, Kit.matching(c"IOPMrootDomain")) }
+/// A Mac without a lid says nothing.
+pub fn is_shut() -> bool needs { Os } {
+    let s = power_domain()
+    if s == 0 { return false }
+    let shut = if first_property(s, ["AppleClamshellState"]) is .Some(v) { Kit.u64_value(v) != 0 } else { false }
+    let _ = Kit.drop_service(s)
+    shut
+}
+priv fn keep_awake(h: u64, all: Vec<autopair.AwakeEffect>) needs { Os } {
+    let real = is_real(h)
+    for x in all {
+        match x {
+            .LidCounts(yes) => {
+                let said = if real { set_lid(yes) } else { 0 }
+                let words = if said != 0 { "awake: macOS won't let us decide about the lid ($said)" } else if yes { "awake: on battery, this Mac sleeps when it's shut" } else { "awake: plugged in, this Mac stays awake when it's shut" }
+                let new = with<bool>(h) { mut a => std.mem.replace(mut a.lid_words, words.clone()) != words }
+                if new { log(h, words) }
+            }
+            .Busy(yes) => {
+                log(h, if yes { "awake: shut and plugged in" } else { "awake: open, or on battery" })
+                if !real { continue }
+                let id = with<u32>(h) { mut a => std.mem.replace(mut a.busy_id, 0) }
+                if id != 0 { let _ = Kit.let_go(id) }
+                if yes {
+                    let new: u32 = 0
+                    let said = Kit.hold(ns("PreventUserIdleSystemSleep"), 255, ns("AutoPair: shut, but plugged in"), mut new)
+                    if said != 0 { log(h, "awake: macOS won't stay awake ($said)") }
+                    with<()>(h) { mut a => a.busy_id = new }
+                }
+            }
+        }
+    }
+}
+priv fn set_lid(counts: bool) -> i32 needs { Os } {
+    let line = Kit.power_line(0)
+    if line == 0 { return -1 }
+    let none: u32 = 0
+    let said = Kit.tell_power(line, LID_SLEEP, [if counts { 0u64 } else { 1 }], 1, 0, mut none)
+    let _ = Kit.close_line(line)
+    said
+}

@@ -160,7 +160,7 @@ priv fn pairing_of(h: u64, sender: Obj) -> Option<u32> needs { Os } {
 pub enum What { OpenEnds { call: u32, address: str }, PairLinks { call: u32, address: str }, PairEnds { call: u32, address: str }, Forgotten { address: str } }
 pub struct Deed { pub at: u64, pub what: What }
 /// A Mac with a display, a dock, a charger and a radio, none of them real.
-pub struct Pretend { pub display: bool, pub dock: bool, pub power: Option<bool>, pub paired: Vec<str>, pub deeds: Vec<Deed> }
+pub struct Pretend { pub display: bool, pub dock: bool, pub power: Option<bool>, pub shut: bool, pub paired: Vec<str>, pub deeds: Vec<Deed> }
 pub struct PretendDevice { pub address: str, pub name: str, pub minor: u32 }
 
 pub fn pretend_devices() -> Vec<PretendDevice> {
