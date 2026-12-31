@@ -38,6 +38,8 @@ test "control, option and an arrow is the other Mac's control and arrow" {
 test "the black bars aren't on the picture" {
     let wide = Size { w: 2000, h: 1000 }
     assert on_picture(0.0, 0.0, 1000.0, 1000.0, wide).is_none()
+    assert near_picture(-20.0, 0.0, 1000.0, 1000.0, wide) == .Some((0u16, 0u16))
+    assert near_picture(1020.0, 990.0, 1000.0, 1000.0, wide) == .Some((65535u16, 65535u16))
     assert on_picture(0.0, 250.0, 1000.0, 1000.0, wide) == .Some((0u16, 0u16))
     assert on_picture(1000.0, 750.0, 1000.0, 1000.0, wide) == .Some((65535u16, 65535u16))
 }

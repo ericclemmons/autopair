@@ -126,19 +126,23 @@ pub fn watch_bluetooth(h: u64) needs { Os } {
     }
 }
 @c_fn("ap_link_down") pub fn link_down(this: Obj, cmd: objc.ObjcSel, note: Obj, device: Option<Obj>) { provide { Os } { links_moved(home_of(this)) } }
-priv fn links_moved(h: u64) needs { Os } { if is_real(h) { tell(h, .LinksMoved) } }
+/// macOS calls these from threads of its own, and the app's state is only for the main one: anything else ends the app.
+priv fn links_moved(h: u64) needs { Os } { in_ms(0, Kit.plain_block() { if is_real(h) { tell(h, .LinksMoved) } else { log(h, "Bluetooth: links moved") } }) }
+
+@c_fn("ap_elsewhere") pub fn elsewhere_cb(h: u64) { provide { Os } { links_moved(h) } }
 
 @c_fn("ap_opened") pub fn opened(this: Obj, cmd: objc.ObjcSel, device: Obj, status: i32) {
     provide { Os } {
+        let (h, call) = (home_of(this), call_of(this))
         let _ = Kit.autorelease(this)
-        tell(home_of(this), .Opened { call: call_of(this), result: status })
+        in_ms(0, Kit.plain_block() { tell(h, .Opened { call, result: status }) })
     }
 }
-priv fn pairing_of(this: Obj, sender: Obj) -> Option<u32> needs { Os } {
-    with<Option<u32>>(home_of(this)) { mut a => if a.pairing is .Some(p) && p.pairer == sender { .Some(p.call) } else { .None } }
+priv fn pairing_of(h: u64, sender: Obj) -> Option<u32> needs { Os } {
+    with<Option<u32>>(h) { mut a => if a.pairing is .Some(p) && p.pairer == sender { .Some(p.call) } else { .None } }
 }
 @c_fn("ap_pair_linked") pub fn pair_linked(this: Obj, cmd: objc.ObjcSel, sender: Obj) {
-    provide { Os } { if pairing_of(this, sender) is .Some(call) { tell(home_of(this), .PairLinked { call }) } }
+    provide { Os } { let h = home_of(this); in_ms(0, Kit.plain_block() { if pairing_of(h, sender) is .Some(call) { tell(h, .PairLinked { call }) } }) }
 }
 @c_fn("ap_pair_confirm") pub fn pair_confirm(this: Obj, cmd: objc.ObjcSel, sender: Obj, number: i32) { provide { Os } { Blue.confirm(sender, true) } }
 @c_fn("ap_pair_pin") pub fn pair_pin(this: Obj, cmd: objc.ObjcSel, sender: Obj) {
@@ -148,7 +152,7 @@ priv fn pairing_of(this: Obj, sender: Obj) -> Option<u32> needs { Os } {
     }
 }
 @c_fn("ap_pair_ended") pub fn pair_ended(this: Obj, cmd: objc.ObjcSel, sender: Obj, result: i32) {
-    provide { Os } { if pairing_of(this, sender) is .Some(call) { pairing_ended(home_of(this), call, result) } }
+    provide { Os } { let h = home_of(this); in_ms(0, Kit.plain_block() { if pairing_of(h, sender) is .Some(call) { pairing_ended(h, call, result) } }) }
 }
 
 // ── The pretend radio ───────────────────────────────────────────────────────

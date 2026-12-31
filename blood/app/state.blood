@@ -34,6 +34,8 @@ pub struct App {
     pub armed: Option<u64>
     pub shown: str
     pub ids: u32
+    /// The last one ended by itself, and macOS started this one.
+    pub crashed: bool
 }
 @derive(Copy) pub struct Pairing { pub call: u32, pub pairer: Obj }
 

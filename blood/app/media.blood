@@ -82,6 +82,13 @@ pub extern service Media {
     @objc("dataWithBytes:length:") fn bytes_object(c: objc.ObjcClass, @ptr b: [u8], n: u64) -> Obj
     @objc_class("AVSampleBufferDisplayLayer") fn video_layer_class() -> objc.ObjcClass
     @objc("layer") fn new_layer(c: objc.ObjcClass) -> Obj
+    @objc_class("CALayer") fn plain_layer_class() -> objc.ObjcClass
+    @objc("setBorderWidth:") fn set_border(l: Obj, w: f64)
+    @objc("setBorderColor:") fn set_border_color(l: Obj, c: Obj)
+    @objc("setShadowColor:") fn set_glow_color(l: Obj, c: Obj)
+    @objc("setShadowOpacity:") fn set_glow(l: Obj, o: f32)
+    @objc("setShadowRadius:") fn set_glow_radius(l: Obj, r: f64)
+    @objc("setShadowOffset:") fn set_glow_offset(l: Obj, move o: objc.CgSize)
     @objc("setVideoGravity:") fn set_gravity(l: Obj, g: Obj)
     @objc("enqueueSampleBuffer:") fn show(l: Obj, sample: Obj)
     @objc("status") fn layer_status(l: Obj) -> i64
@@ -94,6 +101,14 @@ pub extern service Media {
     @objc("setCollectionBehavior:") fn set_behavior(w: Obj, b: u64)
     @objc("setAcceptsMouseMovedEvents:") fn set_mouse_moved(w: Obj, yes: bool)
     @objc("setBackgroundColor:") fn set_background(w: Obj, c: Obj)
+    @objc_class("NSAppearance") fn appearance_class() -> objc.ObjcClass
+    @objc("appearanceNamed:") fn appearance(c: objc.ObjcClass, name: Obj) -> Option<Obj>
+    @objc("setAppearance:") fn set_appearance(w: Obj, a: Option<Obj>)
+    @objc_class("NSButton") fn button_class() -> objc.ObjcClass
+    @objc("buttonWithTitle:target:action:") fn new_button(c: objc.ObjcClass, title: Obj, target: Obj, s: objc.ObjcSel) -> Obj
+    @objc("addSubview:") fn add_view(v: Obj, more: Obj)
+    /// Top, left, bottom and right, which macOS returns just like the four numbers of a rectangle.
+    @objc("safeAreaInsets") fn safe_area(s: Obj) -> objc.CgRect
     @objc("contentView") fn content_view(w: Obj) -> Obj
     @objc("setWantsLayer:") fn set_wants_layer(v: Obj, yes: bool)
     @objc("layer") fn layer(v: Obj) -> Obj
@@ -103,6 +118,7 @@ pub extern service Media {
     @objc("toggleFullScreen:") fn toggle_full(w: Obj, s: Option<Obj>)
     @objc("close") fn close(w: Obj)
     @objc("center") fn center(w: Obj)
+    @objc("arrowCursor") fn arrow(c: objc.ObjcClass) -> Obj
     @objc("mainScreen") fn main_screen(c: objc.ObjcClass) -> Option<Obj>
     @objc("frame") fn frame(s: Obj) -> objc.CgRect
 

@@ -116,10 +116,18 @@ pub fn is_modifier(code: u16) -> bool { code >= 54 && code <= 63 }
 
 /// Where a point of the window is on a picture that keeps its shape, in 65535ths. Nothing in the black bars.
 pub fn on_picture(x: f64, y: f64, w: f64, h: f64, picture: Size) -> Option<(u16, u16)> {
+    let (fx, fy) = share(x, y, w, h, picture) ?? return .None
+    if fx < 0.0 || fy < 0.0 || fx > 1.0 || fy > 1.0 { return .None }
+    .Some(((fx * 65535.0).to_u16(), (fy * 65535.0).to_u16()))
+}
+/// The same, but a point beside the picture counts as the nearest one on it: a drag may end there, and the edges stay easy to hit.
+pub fn near_picture(x: f64, y: f64, w: f64, h: f64, picture: Size) -> Option<(u16, u16)> {
+    let (fx, fy) = share(x, y, w, h, picture) ?? return .None
+    .Some(((std.num.clamp(fx, 0.0, 1.0) * 65535.0).to_u16(), (std.num.clamp(fy, 0.0, 1.0) * 65535.0).to_u16()))
+}
+priv fn share(x: f64, y: f64, w: f64, h: f64, picture: Size) -> Option<(f64, f64)> {
     if w <= 0.0 || h <= 0.0 || picture.w == 0 || picture.h == 0 { return .None }
     let (pw, ph) = (picture.w.to_f64(), picture.h.to_f64())
     let scale = std.num.min(w / pw, h / ph)
-    let (fx, fy) = ((x - (w - pw * scale) / 2.0) / (pw * scale), (y - (h - ph * scale) / 2.0) / (ph * scale))
-    if fx < 0.0 || fy < 0.0 || fx > 1.0 || fy > 1.0 { return .None }
-    .Some(((fx * 65535.0).to_u16(), (fy * 65535.0).to_u16()))
+    .Some(((x - (w - pw * scale) / 2.0) / (pw * scale), (y - (h - ph * scale) / 2.0) / (ph * scale)))
 }

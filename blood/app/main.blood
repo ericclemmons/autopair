@@ -12,6 +12,7 @@ pub fn main() {
         let list = Kit.arguments(Kit.process(Kit.process_class()))
         for i in 0u64..Kit.count(list) { args.push(text(.Some(Kit.at(list, i)))) }
         if args.contains("--look") { look_around(); return }
+        if !args.contains("--pretend") && !args.contains("--at-login") && handed_to_macos() { return }
         let real = !args.contains("--pretend")
         let title = bundle_info("CFBundleName") ?? "AutoPair Dev"
         let support = "${text(.Some(Kit.home()))}/Library/Application Support/$title"
@@ -34,7 +35,7 @@ pub fn main() {
         watch_power(h)
         log(h, "started ${bundle_info("CFBundleShortVersionString") ?? "a bare build"}, ${if real { "with real Bluetooth" } else { "pretending" }}")
         for pid in replaced { log(h, "quit the AutoPair that was still running ($pid)") }
-        if real { watch_bluetooth(h) } else { listen(h) }
+        if real { catch_last_words(h, root); watch_bluetooth(h) } else { listen(h) }
         save(h)
         start_net(h)
         tell(h, .Started)
@@ -49,6 +50,29 @@ pub fn bundle_info(key: str) -> Option<str> needs { Os } {
     let value = text(Kit.info(Kit.bundle(Kit.bundle_class()), ns(key)))
     if value.is_empty() { .None } else { .Some(value) }
 }
+/// The app from Homebrew runs as a login item, which macOS starts at login and again after a crash, but not after Quit.
+/// `true`: macOS now runs it, so this one can leave. Turned off in System Settings, it stays an ordinary app.
+priv fn handed_to_macos() -> bool needs { Os } {
+    let id = text(Kit.bundle_id(Kit.bundle(Kit.bundle_class())))
+    if bundle_info("AutoPairLoginItem") is .None { return false }
+    let agent = Kit.agent(Kit.service_class(), ns("$id.agent.plist"))
+    // Signing up also starts it.
+    if Kit.agent_status(agent) != 1 { return Kit.agent_register(agent, 0) && Kit.agent_status(agent) == 1 }
+    // `-k`: after an upgrade the old version still runs.
+    provide { std.mem.Arena } { Kit.shell(std.ffi.CStr.from_str("/bin/launchctl kickstart -k gui/$(id -u)/$id.agent") ?? c"false") == 0 }
+}
+/// What a crash prints goes to a file, and the next start puts it in the diagnostics.
+priv fn catch_last_words(h: u64, root: str) needs { Os } {
+    let path = "$root/last words.txt"
+    let words = std.sys.Fs.read_text(path) ?? ""
+    if words.contains("blood trap") || words.contains("blood crash") || words.contains("Terminating app") {
+        log(h, "crashed last time:\n$words")
+        with<()>(h) { mut a => a.crashed = true }
+    }
+    let fd = provide { std.mem.Arena } { Kit.create(std.ffi.CStr.from_str(path) ?? c"/dev/null", 0o600) }
+    if fd >= 0 { let _ = Kit.point_at(fd, 2) }
+}
+
 /// Two of them would pull the same keyboard back and forth, so the newest one stays: after an upgrade the old one, also version 1, still runs.
 priv fn quit_others() -> Vec<i32> needs { Os } {
     let me = Kit.pid(Kit.process(Kit.process_class()))
@@ -90,7 +114,7 @@ priv fn App.new(root: str, profile: str, title: str, real: bool, quiet: bool, sc
         hardware: s.hardware.clone(), saved: s.devices.clone()
         pretend: Pretend { display: false, dock: false, power: .Some(true), paired: s.pretend_paired.clone(), deeds: [] }
         displays: external_displays(), attached: attached_hardware(), looks_until: 0
-        net: Net.new(), peek: Peek { real: real || screen, hands: real || hands, ..Peek.new(s.peek ?? false) }, opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0
+        net: Net.new(), peek: Peek { real: real || screen, hands: real || hands, ..Peek.new(s.peek ?? false) }, opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0, crashed: false
     }
     if !real { a.set_desk() }
     a

@@ -18,6 +18,10 @@ open /Applications/AutoPair.app
 Install and run AutoPair on **both Macs**. Approve Bluetooth and Local Network
 access when macOS asks. AutoPair 2 needs macOS 15 and Apple silicon.
 
+AutoPair opens at login, and again if it crashes; what went wrong is then in the
+diagnostics. After **Quit** it stays away until you open it or log in. Turn this off in
+System Settings → General → Login Items.
+
 ### From version 1 to 2
 
 AutoPair 2 is written in [Blood](https://github.com/anomalyco/blood). It takes over the
@@ -26,8 +30,10 @@ again. When AutoPair 2 starts, it quits an older one that is still running.
 
 ```sh
 brew update && brew upgrade --cask ericclemmons/tap/autopair
-open /Applications/AutoPair.app
+open -n /Applications/AutoPair.app
 ```
+
+Without `-n`, macOS only brings the old one that still runs to the front.
 
 The menu shows the version next to **Quit**. Both versions speak the same language, so
 one Mac can already run 2 while the other still runs 1.
@@ -66,6 +72,10 @@ full-screen Space. It can be shut, as long as it's awake and on the same network
    neither.
 2. On the Mac you sit at, choose **Peek at …**. Swipe, or press Control and an arrow key, to
    go back and forth. **Stop Peeking at …** ends it, on either Mac.
+
+A dark frame with a green line goes around the other Mac's screen. It names the Mac, and
+has a **Disconnect** button. The other Mac's screen takes on the size of the screen you
+look at it on, less the frame.
 
 | Keys | Do |
 |---|---|

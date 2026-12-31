@@ -65,6 +65,7 @@ pub extern service Kit {
     // Later, on the main queue
     @c_symbol("_dispatch_main_q") fn main_queue() -> std.ffi.Ptr<Queue>
     fn time(base: u64, delta: i64) -> u64 = "dispatch_time"
+    fn any_queue(priority: i64, flags: u64) -> std.ffi.Ptr<Queue> = "dispatch_get_global_queue"
     fn after(when: u64, q: std.ffi.Ptr<Queue>, ctx: u64, f: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_after_f"
     fn after_block(when: u64, q: std.ffi.Ptr<Queue>, f: objc.ObjcBlock<fn() -> ()>) = "dispatch_after"
     @objc_block("repeatable") fn plain_block(f: () -> ()) -> objc.ObjcBlock<fn() -> ()>
@@ -78,6 +79,16 @@ pub extern service Kit {
     @objc("processIdentifier") fn pid(a: Obj) -> i32
     @objc("terminate") fn ask_to_quit(a: Obj) -> bool
     fn signal(pid: i32, signal: i32) -> i32 = "kill"
+    fn shell(command: std.ffi.CStr) -> i32 = "system"
+    fn create(path: std.ffi.CStr, mode: u32) -> i32 = "creat"
+    fn point_at(fd: i32, to: i32) -> i32 = "dup2"
+    @objc("bundleIdentifier") fn bundle_id(b: Obj) -> Option<Obj>
+
+    // Login
+    @objc_class("SMAppService") fn service_class() -> objc.ObjcClass
+    @objc("agentServiceWithPlistName:") fn agent(c: objc.ObjcClass, plist: Obj) -> Obj
+    @objc("status") fn agent_status(s: Obj) -> i64
+    @objc("registerAndReturnError:") fn agent_register(s: Obj, error: u64) -> bool
     @objc("terminate:") fn terminate(a: Obj, s: Option<Obj>)
     @objc_class("NSStatusBar") fn bar_class() -> objc.ObjcClass
     @objc("systemStatusBar") fn bar(c: objc.ObjcClass) -> Obj
@@ -129,6 +140,8 @@ pub extern service Kit {
     @objc("fill") fn fill(p: Obj)
     @objc_class("NSColor") fn color_class() -> objc.ObjcClass
     @objc("colorWithWhite:alpha:") fn gray(c: objc.ObjcClass, white: f64, alpha: f64) -> Obj
+    @objc("systemGreenColor") fn green(c: objc.ObjcClass) -> Obj
+    @objc("CGColor") fn cg_color(c: Obj) -> Obj
     @objc("controlAccentColor") fn accent(c: objc.ObjcClass) -> Obj
     @objc("labelColor") fn label_color(c: objc.ObjcClass) -> Obj
     @objc("secondaryLabelColor") fn secondary_color(c: objc.ObjcClass) -> Obj
