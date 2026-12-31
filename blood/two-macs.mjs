@@ -12,8 +12,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 class Mac {
   constructor(folder, name) { this.folder = folder; this.name = name; this.dir = join(folder, name) }
-  start() { this.process = spawn(app, ["--pretend", "--folder", this.folder, "--profile", this.name, "--quiet"], { stdio: "inherit" }) }
-  stop() { this.process?.kill("SIGKILL") }
+  start() { this.stopping = false; this.process = spawn(app, ["--pretend", "--folder", this.folder, "--profile", this.name, "--quiet"], { stdio: "inherit" }); this.process.on("exit", (code, signal) => { if (!this.stopping) this.died = `${this.name} died (${code ?? signal})` }) }
+  stop() { this.stopping = true; this.process?.kill("SIGKILL") }
   async tell(...lines) {
     while (existsSync(join(this.dir, "tell"))) await sleep(20)
     // In one go, or the app may read it half-written.
@@ -59,6 +59,8 @@ async function play(title, story) {
     await a.tell(`toggle:${keyboard}`)
     await b.tell(`toggle:${keyboard}`)
     await story(world)
+    await sleep(700)
+    if (a.died || b.died) throw new Error(a.died ?? b.died)
     rmSync(folder, { recursive: true })
   } catch (e) {
     lines.push(`  ✗ ${e.message}`, folder, "— A —", ...a.log.split("\n").slice(-30), "— B —", ...b.log.split("\n").slice(-30))
@@ -149,31 +151,50 @@ async function docking({ a, b, has, until, stays }) {
 
 async function peeking({ a, b, until, stays }) {
   await a.tell(`peek:${b.settings.id}`)
-  await until("B hasn't allowed it, and A says how to", () => b.log.includes("isn't allowed here") && a.log.includes("Let My Other Macs Peek at This One"))
+  await until("B hasn't allowed it, and A says how to", () => b.log.includes("isn't allowed here") && a.log.includes("Allow Remote Control of This Mac"))
   await b.tell("peeking:on")
   await a.tell(`peek:${b.settings.id}`)
+  const at = (log, words) => Date.parse(log.split("\n").find((l) => l.includes(words))?.slice(0, 23) + "Z")
   await until("A sees B's pictures", () => /peek: looking at B/.test(a.log) && b.log.includes("is looking"))
+  if (!(at(a.log, "opened a window") <= at(b.log, "waiting for A"))) throw new Error("the window waited for B")
   await a.tell("press:124")
   await until("Control, Option and → arrives as Control and →", () => b.log.includes(`peek: key 124 down ${0xA40101}`) || b.log.includes(`peek: key 124 down ${0xA40121}`))
   await until("A sees B's Spaces", () => a.log.includes("2 Spaces there"))
   await a.tell("space:1")
   await until("A picks one, and B hears which", () => b.log.includes("they go to Space 1"))
-  await stays("the pictures keep coming", () => !/stopped looking/.test(a.log + b.log), 3)
+  await stays("the pictures keep coming", () => !/stopped looking .*after [1-9]/.test(a.log + b.log), 3)
   await a.tell("menu")
-  await until("A's menu can stop it", () => a.log.includes("Stop Peeking at B"))
+  await until("A's menu can stop it", () => a.log.includes("Stop Remote Control"))
   await a.tell("peek-leave")
   await until("A stops, and B notices", () => /stopped looking after \d+/.test(b.log))
-  const shown = Number(a.log.match(/after (\d+) pictures/)[1])
+  const shown = Number(a.log.match(/after ([1-9]\d*) pictures/)[1])
   if (shown < 20) throw new Error(`only ${shown} pictures arrived`)
   await a.tell(`peek:${b.settings.id}`)
   await until("A looks again", () => a.log.split("peek: looking at B").length === 3)
+  const opened = () => a.log.split("peek: opened a window").length - 1, views = () => a.log.split("peek: looking at B").length - 1, ended = () => a.log.split("stopped looking at").length - 1
+  await until("the menu asks B for its windows", () => true)
   await a.tell("menu")
-  await sleep(1000)
+  await sleep(700)
+  await a.tell("menu")
+  await until("and has them", () => a.log.includes("Pretend App"))
   await a.tell(`window:${b.settings.id}:7`)
-  await until("A opens one of B's windows", () => b.log.includes("they want window 7") && a.log.split("peek: looking at B").length === 4)
-  await a.tell("peek-leave")
+  await until("A opens one of B's windows", () => b.log.includes("they want window 7") && views() === 3)
+  for (const size of ["1704x1304", "1130x1304", "660x420", "1704x1304"]) await a.tell(`fit:${size}`)
+  await until("B follows every size", () => b.log.split("the window is").length === 5)
+  await stays("and the pictures keep coming", () => opened() === ended() + 1 && views() === 3, 2)
+  await a.tell("menu")
+  await until("the menu says what A uses", () => /You're using Pretend App/.test(a.log) || /✓ Pretend App/.test(a.log))
+  // Impatient clicks: only the last one counts, and nothing stays behind.
+  await a.tell(["peek", "window", "peek"].map((w) => `${w}:${b.settings.id}${w === "window" ? ":7" : ""}`).join("\n"))
+  await until("three clicks in a row end with the last one", () => views() === 4 && opened() === ended() + 1)
+  await a.tell(`peek:${b.settings.id}`)
+  await stays("a click on what's open already opens nothing new", () => opened() === ended() + 1 && views() === 4, 1.5)
+  await a.tell("peek-leave", `window:${b.settings.id}:7`, "peek-leave")
+  await stays("a window that's closed before B answers stays closed", () => opened() === ended(), 3)
+  await a.tell(`peek:${b.settings.id}`)
+  await until("and the next one works", () => views() === 5)
   await b.tell("peeking:off")
-  await until("B doesn't allow it any more, and A's window goes", () => a.log.split("stopped looking at").length === 4)
+  await until("B doesn't allow it any more, and A says why it's over", () => opened() === ended() && /Remote Control Ended: B.*not allowed any more/.test(a.log))
 }
 
 /** The same, from the command line. */
@@ -187,8 +208,8 @@ async function commands({ a, b, until }) {
   await says("help needs no app", ["help"], (s) => s.includes("autopair screenshot"))
   await says("nonsense is refused", ["dance"], (s) => s.includes("autopair help"), false)
   await says("status names both", ["status"], (s) => /This Mac: A.*Other Mac: B.*, reachable/s.test(s))
-  await says("B hasn't allowed it, for windows", ["windows"], (s) => s.includes("Let My Other Macs"), false)
-  await says("nor for its screen", ["peek", "--hidden"], (s) => s.includes("Let My Other Macs"), false)
+  await says("B hasn't allowed it, for windows", ["windows"], (s) => s.includes("Allow Remote Control"), false)
+  await says("nor for its screen", ["peek", "--hidden"], (s) => s.includes("Allow Remote Control"), false)
   await b.tell("peeking:on")
   await says("A lists B's windows", ["windows", "b,"], (s) => s === "7\tPretend App\tPretend Window")
   if (b.log.includes("Pretend Window")) throw new Error("window titles are in the diagnostics")

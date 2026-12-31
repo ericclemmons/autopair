@@ -1,0 +1,235 @@
+/// One window of this Mac, lent to a guest: it goes to a screen that nobody sees here, and comes back afterwards.
+/// That screen is big and stays as it is. Only as much of it is recorded as the window covers, so another size takes no new screen.
+/// `Lend.step` hears what happened and says what to do; the app does it and tells how it went. macOS is slow and may refuse,
+/// and the guest may change their mind at any time.
+namespace autopair
+
+/// Where a window was, to put it back.
+@derive(Copy, Eq, Show) pub struct Spot { pub x: i64, pub y: i64, pub w: i64, pub h: i64, pub full: bool }
+
+@derive(Copy, Eq, Show) pub enum LendEvent {
+    /// The guest wants this window, this big.
+    Want { window: u32, size: Size }
+    /// The guest's window has another size now.
+    Fit { size: Size }
+    /// The guest is gone.
+    End
+    /// Answers `Seek`: this Mac has hold of the window, or not yet.
+    Found { spot: Spot }
+    Missing
+    /// The window was closed, or its app was quit.
+    Gone
+    /// Answers `Make`.
+    Made { ok: bool }
+    /// Answers `Look`: is the screen there by now?
+    Ready { ok: bool }
+    /// Answers `Fill` and `Check`: how big the window is, with the menu bar above it, and whether it's in its corner. An app may refuse a size.
+    Placed { size: Size, there: bool }
+    /// Answers `Record`, whose `turn` it was.
+    Recording { turn: u32, ok: bool }
+    Tick
+}
+@derive(Copy, Eq, Show) pub enum LendEffect {
+    Seek { window: u32 }
+    LeaveFull
+    Make
+    Look
+    /// Put the window into the corner of its screen, this big.
+    Fill { size: Size }
+    Check
+    Record { turn: u32, size: Size }
+    /// Go on recording, but this much.
+    Reframe { size: Size }
+    StopRecording
+    /// Put it where it was. `full`: and into the full screen it had.
+    Return { spot: Spot, full: bool }
+    /// Let go of the window. The next one may be another.
+    Release
+    DropScreen
+    /// It can't be done. The guest hears why.
+    Over { why: LendTrouble }
+}
+@derive(Copy, Eq, Show) pub enum LendTrouble { NotFound, Closed, NoScreen, NoPicture }
+pub fn LendTrouble.text(t: LendTrouble) -> str {
+    match t { .NotFound => "couldn't get hold of the window", .Closed => "the window was closed", .NoScreen => "macOS made no screen for the window", .NoPicture => "couldn't record the window" }
+}
+
+@derive(Copy, Eq, Show) pub enum Stage {
+    Seeking, Leaving, Settling, Placing, Starting, Shown
+    /// It's back, but macOS may have moved it again when its screen went.
+    Returning
+}
+@derive(Copy, Eq, Show) priv struct Wish { window: u32, size: Size }
+@derive(Copy, Eq, Show) priv struct Held { window: u32, spot: Spot }
+pub struct Lend {
+    priv want: Option<Wish>, priv held: Option<Held>, priv screen: bool
+    priv stage: Option<Stage>, priv tries: u32, priv turn: u32
+    /// How much is recorded, or is about to be.
+    priv framed: Option<Size>, priv recording: bool
+    priv due: Option<u64>, priv out: Vec<LendEffect>
+}
+pub fn Lend.new() -> Lend { Lend { want: .None, held: .None, screen: false, stage: .None, tries: 0, turn: 0, framed: .None, recording: false, due: .None, out: [] } }
+
+const SEEK_TRIES: u32 = 15
+const SEEK_EVERY: u64 = 300
+/// macOS animates it.
+const LEAVES_FULL: u64 = 1500
+const LOOK_TRIES: u32 = 50
+const LOOK_EVERY: u64 = 100
+/// macOS keeps a window on its old screen until it fits the new one, so once is not enough.
+const PLACES: u32 = 3
+const PLACE_EVERY: u64 = 120
+const RECORD_TRIES: u32 = 12
+const RECORD_EVERY: u64 = 400
+/// Somebody may zoom it, drag it, or close it.
+const CHECK_EVERY: u64 = 1000
+const RETURNS: u64 = 900
+
+pub fn Lend.next(l: Lend) -> Option<u64> { l.due }
+
+pub fn Lend.step(mut l: Lend, now: u64, e: LendEvent) -> Vec<LendEffect> {
+    match e {
+        .Want { window, size } => {
+            let same = if l.want is .Some(w) { w.window == window } else { false }
+            l.want = .Some(Wish { window, size })
+            if same { l.fit(now) } else { l.start(now) }
+        }
+        .Fit { size } => if l.want is .Some(w) && w.size != size { l.want = .Some(Wish { window: w.window, size }); l.fit(now) }
+        .End => { l.want = .None; l.start(now) }
+        .Found { spot } => if l.stage == .Some(.Seeking) && l.want is .Some(w) {
+            l.held = .Some(Held { window: w.window, spot })
+            if spot.full { l.out.push(.LeaveFull); l.wait(.Leaving, now + LEAVES_FULL) } else { l.make(now) }
+        }
+        .Missing => if l.stage == .Some(.Seeking) {
+            if l.tries >= SEEK_TRIES { l.over(now, .NotFound) } else { l.due = .Some(now + SEEK_EVERY) }
+        }
+        .Gone => if l.stage == .Some(.Returning) { if l.held.is_some() { l.held = .None; l.out.push(.Release) } }
+        else if l.stage.is_some() {
+            // There is nothing to put back.
+            if l.held.is_some() { l.held = .None; l.out.push(.Release) }
+            l.over(now, .Closed)
+        }
+        .Made { ok } => if !ok && l.stage == .Some(.Settling) { l.screen = false; l.over(now, .NoScreen) }
+        .Ready { ok } => if l.stage == .Some(.Settling) {
+            if ok { l.tries = 0; l.place() } else if l.tries >= LOOK_TRIES { l.over(now, .NoScreen) } else { l.due = .Some(now + LOOK_EVERY) }
+        }
+        .Placed { size, there } => l.placed(now, size, there)
+        .Recording { turn, ok } => if turn == l.turn && l.stage == .Some(.Starting) {
+            if ok { l.wait(.Shown, now + CHECK_EVERY) }
+            else {
+                l.recording = false
+                if l.tries >= RECORD_TRIES { l.over(now, .NoPicture) } else { l.due = .Some(now + RECORD_EVERY) }
+            }
+        }
+        .Tick => if l.due is .Some(at) && at <= now { l.due = .None; l.on_time(now) }
+    }
+    std.mem.take(mut l.out)
+}
+
+priv fn Lend.wait(mut l: Lend, s: Stage, due: u64) { l.stage = .Some(s); l.due = .Some(due) }
+
+/// Whatever is wanted now, after whatever is going on.
+priv fn Lend.start(mut l: Lend, now: u64) {
+    // The last one has to be back in its place first.
+    if l.stage == .Some(.Returning) { return }
+    l.stop()
+    if l.held is .Some(h) {
+        l.out.push(.Return { spot: h.spot, full: false })
+        l.drop_screen()
+        l.wait(.Returning, now + RETURNS)
+        return
+    }
+    l.drop_screen()
+    l.stage = .None
+    l.due = .None
+    if l.want.is_some() { l.tries = 0; l.seek() }
+}
+priv fn Lend.over(mut l: Lend, now: u64, why: LendTrouble) {
+    l.want = .None
+    l.out.push(.Over { why })
+    l.start(now)
+}
+priv fn Lend.stop(mut l: Lend) {
+    // An answer to an earlier `Record` means nothing any more.
+    l.turn += 1
+    l.framed = .None
+    if l.recording { l.recording = false; l.out.push(.StopRecording) }
+}
+priv fn Lend.drop_screen(mut l: Lend) { if l.screen { l.screen = false; l.out.push(.DropScreen) } }
+
+priv fn Lend.on_time(mut l: Lend, now: u64) {
+    let .Some(s) = l.stage else { return }
+    match s {
+        .Seeking => l.seek()
+        .Leaving => l.make(now)
+        .Settling => { l.tries += 1; l.out.push(.Look) }
+        .Placing => l.place()
+        .Starting => l.record()
+        .Shown => l.out.push(.Check)
+        .Returning => {
+            if l.held is .Some(h) { l.out.push(.Return { spot: h.spot, full: h.spot.full }); l.out.push(.Release) }
+            l.held = .None
+            l.stage = .None
+            l.start(now)
+        }
+    }
+}
+priv fn Lend.seek(mut l: Lend) {
+    let .Some(w) = l.want else { return }
+    l.tries += 1
+    l.stage = .Some(.Seeking)
+    l.out.push(.Seek { window: w.window })
+}
+priv fn Lend.make(mut l: Lend, now: u64) {
+    l.screen = true
+    l.tries = 0
+    l.out.push(.Make)
+    l.wait(.Settling, now + LOOK_EVERY)
+}
+priv fn Lend.place(mut l: Lend) {
+    let .Some(w) = l.want else { return }
+    l.tries += 1
+    l.stage = .Some(.Placing)
+    l.due = .None
+    l.out.push(.Fill { size: w.size })
+}
+/// Before it's placed, the new size is taken along anyway.
+priv fn Lend.fit(mut l: Lend, now: u64) {
+    match l.stage {
+        .Some(.Placing) | .Some(.Shown) => { l.tries = 0; l.place() }
+        .Some(.Starting) => { l.stop(); l.tries = 0; l.place() }
+        _ => {}
+    }
+}
+priv fn Lend.placed(mut l: Lend, now: u64, size: Size, there: bool) {
+    let .Some(w) = l.want else { return }
+    if l.stage == .Some(.Shown) {
+        // Zoomed or dragged: back into its corner.
+        if there && l.framed == .Some(size) { l.due = .Some(now + CHECK_EVERY) } else { l.tries = 0; l.place() }
+        return
+    }
+    if l.stage != .Some(.Placing) { return }
+    if (size != w.size || !there) && l.tries < PLACES { l.due = .Some(now + PLACE_EVERY); return }
+    if l.recording {
+        if l.framed != .Some(size) { l.framed = .Some(size); l.out.push(.Reframe { size }) }
+        l.wait(.Shown, now + CHECK_EVERY)
+        return
+    }
+    l.framed = .Some(size)
+    l.tries = 0
+    l.record()
+}
+priv fn Lend.record(mut l: Lend) {
+    let .Some(size) = l.framed else { return }
+    l.tries += 1
+    l.turn += 1
+    l.recording = true
+    l.stage = .Some(.Starting)
+    l.due = .None
+    l.out.push(.Record { turn: l.turn, size })
+}
+
+/// What macOS says about something that may be a window.
+@derive(Copy, Eq, Show) pub struct Trace { pub layer: i64, pub titled: bool, pub w: i64, pub h: i64, pub ordinary_app: bool, pub on_a_screen: bool, pub ours: bool }
+/// Somebody could see it on some Space. Apps keep windows that they closed or never opened, and helpers without an icon in the Dock have some too.
+pub fn Trace.is_window(t: Trace) -> bool { t.layer == 0 && t.titled && t.w >= 200 && t.h >= 150 && t.ordinary_app && t.on_a_screen && !t.ours }

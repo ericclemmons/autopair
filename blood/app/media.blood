@@ -13,6 +13,9 @@ pub extern service Private {
     @indirect fn all_spaces(f: u64, connection: i32) -> Option<Obj>
     /// The Spaces a window is on. None: it was never shown.
     @indirect fn spaces_of(f: u64, connection: i32, which: i32, windows: Obj) -> Option<Obj>
+    @indirect fn on_a_screen(f: u64, connection: i32, window: u32, mut yes: u8) -> i32
+    /// A piece of an app by its number, also on a Space that isn't shown.
+    @indirect fn element_by_token(f: u64, token: Obj) -> Option<Obj>
     /// Which window it is that Accessibility talks about.
     @indirect fn window_id(f: u64, element: Obj, mut out: u32) -> i32
     /// A picture of a Space, also of one that isn't on the screen.
@@ -25,6 +28,17 @@ pub extern service Media {
     fn app_element(pid: i32) -> Obj = "AXUIElementCreateApplication"
     fn element_get(e: Obj, name: Obj, mut out: u64) -> i32 = "AXUIElementCopyAttributeValue"
     fn element_set(e: Obj, name: Obj, value: Obj) -> i32 = "AXUIElementSetAttributeValue"
+    fn patience(e: Obj, seconds: f32) -> i32 = "AXUIElementSetMessagingTimeout"
+    @objc("runningApplicationWithProcessIdentifier:") fn app_by_pid(c: objc.ObjcClass, pid: i32) -> Option<Obj>
+    @objc("activationPolicy") fn policy(a: Obj) -> i64
+    @objc("setSourceRect:") fn set_part(c: Obj, move r: objc.CgRect)
+    @objc("updateConfiguration:completionHandler:") fn update_stream(s: Obj, c: Obj, f: objc.ObjcBlock<fn(Option<Obj>) -> ()>)
+    fn picture_wide(p: Obj) -> u64 = "CVPixelBufferGetWidth"
+    fn picture_high(p: Obj) -> u64 = "CVPixelBufferGetHeight"
+    @objc_class("NSProgressIndicator") fn spinner_class() -> objc.ObjcClass
+    @objc("setStyle:") fn set_spinner_style(s: Obj, style: i64)
+    @objc("startAnimation:") fn spin(s: Obj, sender: Option<Obj>)
+    @objc("removeFromSuperview") fn take_away(v: Obj)
     fn point_value(kind: u32, p: objc.CgPoint) -> Obj = "AXValueCreate"
     fn size_value(kind: u32, s: objc.CgSize) -> Obj = "AXValueCreate"
     fn point_of(v: Obj, kind: u32, mut p: objc.CgPoint) -> bool = "AXValueGetValue"

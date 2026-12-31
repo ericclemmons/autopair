@@ -8,13 +8,14 @@ pub struct Found { pub id: str, pub name: str, pub endpoint: Obj }
 pub struct Answer { pub from: str, pub text: str }
 /// One question to all trusted Macs.
 priv struct Round { id: u32, ask: Ask, left: u64, all: bool, any: bool, answers: Vec<Answer> }
-priv enum For { Round { round: u32, with: str }, Pairing { with: str, code: str, nonce: Vec<u8> }, Peek { with: str }, Windows { with: str }, Incoming }
+priv enum For { Round { round: u32, with: str }, Pairing { with: str, code: str, nonce: Vec<u8> }, Peek { with: str, view: u32 }, Windows { with: str }, Incoming }
 priv struct Talk { id: u32, line: Obj, why: For, frame: Vec<u8>, reading: bool }
 /// A Mac that waits for us to let go.
 priv struct Waiting { ask: u32, talk: u32, from: str, devices: Vec<str> }
 /// What another Mac's windows are, as far as we know.
 pub enum Listing { Asking, Here { all: Vec<autopair.Shared> }, Refused { why: str } }
-priv struct Listed { id: str, now: Listing, menu: Option<Obj> }
+/// `asking`: what we know may be old, but it stays until the answer comes.
+priv struct Listed { id: str, now: Listing, asking: bool, menu: Option<Obj> }
 pub struct Net { pub found: Vec<Found>, priv lists: Vec<Listed>, priv talks: Vec<Talk>, priv rounds: Vec<Round>, priv waiting: Vec<Waiting> }
 
 pub fn Net.new() -> Net { Net { found: [], lists: [], talks: [], rounds: [], waiting: [] } }
@@ -167,7 +168,7 @@ pub fn pair_mac(h: u64, id: str, code: str) needs { Os } {
 }
 
 /// Asks a Mac to show its screen or a window, of this size.
-pub fn ask_to_peek(h: u64, id: str, wish: str) needs { Os } {
+pub fn ask_to_peek(h: u64, id: str, wish: str, view: u32) needs { Os } {
     let nonce = random(16)
     let at = wall()
     let ready = with<Option<(Obj, autopair.Message)>>(h) { mut a =>
@@ -175,8 +176,8 @@ pub fn ask_to_peek(h: u64, id: str, wish: str) needs { Os } {
         let to = a.trust.find(id) ?? return .None
         .Some((e, a.trust.say("peek", to, [wish.clone()], at, nonce)))
     }
-    let .Some((e, m)) = ready else { peek_refused(h, id, "away"); return }
-    talk(h, e, m, .Peek { with: id.clone() }, ANSWERS_WITHIN)
+    let .Some((e, m)) = ready else { peek_refused(h, id, "away", view); return }
+    talk(h, e, m, .Peek { with: id.clone(), view }, ANSWERS_WITHIN)
 }
 
 /// Asks a Mac which windows it has. `windows_known` hears the answer.
@@ -184,22 +185,28 @@ pub fn ask_windows(h: u64, id: str) needs { Os } {
     let nonce = random(16)
     let at = wall()
     let ready = with<Option<(Obj, autopair.Message)>>(h) { mut a =>
-        for l in a.net.lists { if l.id == id && l.now is .Asking { return .None } }
-        a.net.listed(id, .Asking)
-        let e = a.reach(id) ?? return .None
-        let to = a.trust.find(id) ?? return .None
+        if a.net.asks(id) { return .None }
+        let there = a.reach(id)
+        let known = a.trust.find(id)
+        let (e, to) = if there is .Some(e) && known is .Some(t) { (e, t.clone()) } else { a.net.listed(id, .Refused { why: "silent" }); return .None }
         .Some((e, a.trust.say("windows", to, [], at, nonce)))
     }
     if ready is .Some((e, m)) { talk(h, e, m, .Windows { with: id.clone() }, WANTS_WITHIN) }
 }
+/// `true`: we're asking already.
+priv fn Net.asks(mut n: Net, id: str) -> bool {
+    for l in mut n.lists { if l.id == id { return std.mem.replace(mut l.asking, true) } }
+    n.lists.push(Listed { id: id.clone(), now: .Asking, asking: true, menu: .None })
+    false
+}
 priv fn Net.listed(mut n: Net, id: str, move now_: Listing) {
-    for l in mut n.lists { if l.id == id { l.now = move now_; return } }
-    n.lists.push(Listed { id: id.clone(), now: move now_, menu: .None })
+    for l in mut n.lists { if l.id == id { l.now = move now_; l.asking = false; return } }
+    n.lists.push(Listed { id: id.clone(), now: move now_, asking: false, menu: .None })
 }
 /// The menu that shows them, to fill when they come. Gives back the one before.
 pub fn Net.shows(mut n: Net, id: str, menu: Obj) -> Option<Obj> {
     for l in mut n.lists { if l.id == id { return std.mem.replace(mut l.menu, .Some(menu)) } }
-    n.lists.push(Listed { id: id.clone(), now: .Refused { why: "silent" }, menu: .Some(menu) })
+    n.lists.push(Listed { id: id.clone(), now: .Asking, asking: false, menu: .Some(menu) })
     .None
 }
 pub fn Net.menu_of(n: Net, id: str) -> Option<Obj> { for l in n.lists { if l.id == id { return l.menu } }; .None }
@@ -299,16 +306,16 @@ priv fn end(h: u64, id: u32, m: Option<autopair.Message>) needs { Os } {
             }
             finish_part(h, round)
         }
-        .Peek { with: other } => {
+        .Peek { with: other, view } => {
             let at = wall()
-            let .Some(x) = m else { peek_refused(h, other, "silent"); return }
+            let .Some(x) = m else { peek_refused(h, other, "silent", view); return }
             let said = with<Option<str>>(h) { mut a =>
                 if x.senderID != other || !a.trust.believes(x, x.action, at) { return .None }
                 let words = x.addresses.clone() ?? []
                 if words.len() == 1 && (x.action == "peeking" || x.action == "peekRefused") { .Some("${x.action}:${words[0]}") } else { .None }
             }
             let parts = std.text.splitn(said ?? "peekRefused:silent", ":", 2)
-            if parts[0] == "peeking" { start_viewing(h, other, parts[1]) } else { peek_refused(h, other, parts[1]) }
+            if parts[0] == "peeking" { start_viewing(h, other, parts[1], view) } else { peek_refused(h, other, parts[1], view) }
         }
         .Windows { with: other } => {
             let at = wall()

@@ -29,3 +29,9 @@ one 12 "a refused pairing is never replaced" radio.blood 's/\|\| m\.jobs\[0\]\.n
 one 13 "after waking up it does not look again" mac.blood 's/\.Woke => m\.retry\(see\)/.Woke => {}/' &
 one 14 "asks for help and never stops" mac.blood 's/if reachable \{ m\.unreachable = false \}//' &
 wait
+one 15 "a second screen for another size" lend.blood 's/l\.tries = 0; l\.place\(\) \}\n        \.Some\(\.Starting\)/l.make(0) }\n        .Some(.Starting)/' &
+one 16 "the next window does not wait until the last one is back" lend.blood 's/l\.wait\(\.Returning, now \+ RETURNS\)\n        return/l.held = .None; l.out.push(.Release)/' &
+one 17 "a window that was full screen comes back small" lend.blood 's/full: h\.spot\.full/full: false/' &
+one 18 "an old answer counts for a new recording" lend.blood 's/if turn == l\.turn \&\& /if /' &
+one 19 "nobody notices that the window was closed" lend.blood 's/l\.out\.push\(\.Check\)/{}/' &
+wait

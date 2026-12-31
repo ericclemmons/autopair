@@ -26,6 +26,8 @@ pub extern service Calls {
     @c_symbol("ap_window_closed") fn window_closed() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_window_sized") fn window_sized() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     fn window_number(element: Obj) -> u32 = "ap_window_id"
+    fn window_element(pid: i32, window: u32) -> u64 = "ap_window_element"
+    fn on_a_screen(window: u32) -> i32 = "ap_on_a_screen"
     @c_symbol("ap_leave") fn leave() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_window_behind") fn window_behind() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_listen") fn listen() -> std.ffi.CFn<fn(u64) -> ()>
@@ -120,19 +122,14 @@ pub fn App.refresh_saved(mut a: App) -> bool needs { Os } {
     changed
 }
 
-/// What's done every day comes first: looking at another Mac. What is set up once is in Settings.
+/// `core/menu.blood` says what's in it.
 pub fn fill(h: u64, menu: Obj) needs { Os } {
     if (with<bool>(h) { mut a => a.refresh_saved() }) { save(h) }
     Kit.clear(menu)
-    let (status, retry, crashed) = with<(str, bool, bool)>(h) { mut a =>
-        let see = a.look()
-        let missing = a.saved.any({ s => !a.link(s.address).connected })
-        (a.summary(), a.mac.active(see) && missing, a.crashed)
-    }
-    Kit.add_item(menu, item(status, "", h))
-    if retry { Kit.add_item(menu, item("Connect Devices Again", "retry", h)) }
+    let (glance, crashed) = with<(autopair.Glance, bool)>(h) { mut a => (a.glance(), a.crashed) }
     if crashed { Kit.add_item(menu, item("Crashed and reopened. The diagnostics say why", "", h)) }
-    peek_items(h, menu)
+    add_lines(h, menu, glance.lines())
+    for m in glance.macs { if m.there { ask_windows(h, m.id) } }
     line(menu)
     Kit.add_item(menu, folder("Settings", settings_menu(h)))
     if !is_real(h) { Kit.add_item(menu, folder("Pretending", pretend_menu(h))) }
@@ -143,13 +140,52 @@ pub fn fill(h: u64, menu: Obj) needs { Os } {
     Kit.set_attributed_title(quit, title)
     Kit.add_item(menu, quit)
 }
-/// Where the devices are, in one line.
-priv fn App.summary(mut a: App) -> str needs { Os } {
-    if a.saved.is_empty() { return "No Keyboard or Trackpad Chosen Yet" }
-    let words = a.status()
-    if a.mac.phase != .Idle { return words }
-    let here = [s.name.clone() for s in a.saved if a.link(s.address).connected]
-    if here.is_empty() { "Devices Not Here: $words" } else { "Here: ${std.text.join(here, ", ")}" }
+pub fn App.glance(mut a: App) -> autopair.Glance needs { Os } {
+    let see = a.look()
+    let gadgets: Vec<autopair.Gadget> = []
+    for s in a.saved { let f = a.face(s.address); gadgets.push(autopair.Gadget { address: s.address.clone(), name: f.name, symbol: f.symbol, connected: f.connected }) }
+    let macs = [autopair.OtherMac { id: t.id.clone(), name: t.name.clone(), there: a.net.found.any({ f => f.id == t.id }), windows: a.net.windows_of(t.id) } for t in a.trust.trusted]
+    autopair.Glance {
+        gadgets, macs, news: if a.mac.phase == .Idle || a.mac.phase == .Owned { .None } else { .Some(a.status()) }
+        may_retry: a.mac.active(see), using: a.peek.using(), guest: a.peek.guest()
+    }
+}
+priv fn add_lines(h: u64, menu: Obj, all: Vec<autopair.Line>) needs { Os } {
+    for l in all {
+        match l {
+            .Rule => line(menu)
+            .Words { text } => Kit.add_item(menu, item(text, "", h))
+            .Do { text, command, ticked } => Kit.add_item(menu, tick(item(text, command, h), ticked))
+            .More { text, ticked, inside } => { let m = new_menu(); add_lines(h, m, inside); Kit.add_item(menu, tick(folder(text, m), ticked)) }
+            .Thing { name, how, symbol, tint, id, inside } => {
+                let m = Kit.new(Kit.menu_class())
+                add_lines(h, m, inside)
+                let i = folder(name, m)
+                Kit.set_subtitle(i, .Some(ns(how)))
+                Kit.set_item_image(i, badge(symbol, tint))
+                Kit.add_item(menu, i)
+                // Kept, to fill again when the other Mac has answered.
+                if id.is_empty() { Kit.drop(m) } else if (with<Option<Obj>>(h) { mut a => a.net.shows(id, m) }) is .Some(old) { Kit.drop(old) }
+            }
+        }
+    }
+}
+/// A white symbol on a round spot, as in the macOS Bluetooth menu. Its color says how things are.
+priv fn badge(symbol: str, tint: autopair.Tint) -> Option<Obj> needs { Os } {
+    let colors = Kit.color_class()
+    let i = Kit.autorelease(Kit.init_image(Kit.alloc(Kit.image_class()), objc.CgSize { width: 26.0, height: 26.0 }))
+    Kit.draw_on(i)
+    Kit.set_fill(match tint { .Blue => Kit.accent(colors), .Green => Kit.rgb(colors, 0.2, 0.72, 0.35, 1.0), .Gray => Kit.gray(colors, 0.55, 1.0) })
+    Kit.fill(Kit.oval(Kit.path_class(), rect(0.0, 0.0, 26.0, 26.0)))
+    let white = Kit.array(Kit.array_class())
+    Kit.push(white, Kit.gray(colors, 1.0, 1.0))
+    let style = Kit.symbol_both(Kit.symbol_size(Kit.symbol_class(), 13.0, 0.3), Kit.symbol_colors(Kit.symbol_class(), white))
+    if Kit.symbol(Kit.image_class(), ns(symbol), .None) is .Some(plain) && Kit.configured(plain, style) is .Some(s) {
+        let z = Kit.size(s)
+        Kit.draw_image(s, rect((26.0 - z.width) / 2.0, (26.0 - z.height) / 2.0, z.width, z.height))
+    }
+    Kit.drawn_on(i)
+    .Some(i)
 }
 priv fn settings_menu(h: u64) -> Obj needs { Os } {
     let m = new_menu()
@@ -157,7 +193,7 @@ priv fn settings_menu(h: u64) -> Obj needs { Os } {
     Kit.add_item(m, folder("Devices That Move Between Macs", devices_menu(h)))
     Kit.add_item(m, folder("They Go to the Mac With", trigger_menu(h)))
     line(m)
-    Kit.add_item(m, tick(item("Let My Other Macs Peek at This One", if open { "peeking:off" } else { "peeking:on" }, h), open))
+    Kit.add_item(m, tick(item("Allow Remote Control of This Mac", if open { "peeking:off" } else { "peeking:on" }, h), open))
     Kit.add_item(m, folder("Add a Mac", add_menu(h)))
     if !trusted.is_empty() {
         let gone = new_menu()
@@ -224,44 +260,11 @@ priv fn add_menu(h: u64) -> Obj needs { Os } {
     m
 }
 
-/// Each Mac we trust, with its screen and its windows; and a way to end it from either side.
-priv fn peek_items(h: u64, menu: Obj) needs { Os } {
-    let (hosting, viewing, macs) = with<(Option<str>, Option<str>, Vec<(str, str, bool)>)>(h) { mut a =>
-        let macs = [(t.id.clone(), t.name.clone(), a.net.found.any({ f => f.id == t.id })) for t in a.trust.trusted]
-        (a.peek.guest(), a.peek.viewed(), macs)
-    }
-    if hosting is .Some(who) { line(menu); Kit.add_item(menu, item("Stop $who Peeking at This Mac", "peek-stop", h)) }
-    for (id, name, there) in macs {
-        line(menu)
-        Kit.add_item(menu, item(if there { name } else { "$name — Not Reachable" }, "", h))
-        if viewing == .Some(id.clone()) { Kit.add_item(menu, item("Stop Peeking at $name", "peek-leave", h)) }
-        if !there { continue }
-        Kit.add_item(menu, item("Peek at Its Screen", "peek:$id", h))
-        // Asked for while the menu is open, and filled in when the answer comes.
-        let windows = Kit.new(Kit.menu_class())
-        if (with<Option<Obj>>(h) { mut a => a.net.shows(id, windows) }) is .Some(old) { Kit.drop(old) }
-        Kit.add_item(menu, folder("Peek at One Window", windows))
-        fill_windows(h, id)
-        ask_windows(h, id)
-    }
-}
+/// The other Mac said which windows it has.
 pub fn fill_windows(h: u64, id: str) needs { Os } {
-    let state = with<Option<(Obj, str, Result<Vec<autopair.Shared>, str>)>>(h) { mut a => .Some((a.net.menu_of(id) ?? return .None, if a.trust.find(id) is .Some(t) { t.name.clone() } else { return .None }, a.net.windows_of(id))) }
-    let .Some((menu, name, list)) = state else { return }
-    Kit.clear(menu)
-    match list {
-        .Ok(all) => {
-            if all.is_empty() { Kit.add_item(menu, item("No Windows Open There", "", h)) }
-            all.sort_by({ (x: autopair.Shared, y: autopair.Shared) -> Ordering => std.text.lower(x.app).cmp(std.text.lower(y.app)) })
-            for w in all { Kit.add_item(menu, item(autopair.shortened(w.text(), 70), "window:$id:${w.id}", h)) }
-        }
-        .Err(why) => Kit.add_item(menu, item(match why {
-            "asking" => "Asking $name…"
-            "off" => "Turn On Settings → Let My Other Macs Peek at This One, on $name"
-            "screen" => "Allow Screen Recording for AutoPair on $name"
-            _ => "$name Didn't Answer. Update AutoPair There"
-        }, "", h))
-    }
+    let (menu, glance) = with<(Option<Obj>, autopair.Glance)>(h) { mut a => (a.net.menu_of(id), a.glance()) }
+    let .Some(m) = menu else { return }
+    for one in glance.macs { if one.id == id { Kit.clear(m); add_lines(h, m, glance.inside(one)) } }
 }
 
 /// The whole menu as text, for looking at it from outside.
@@ -434,6 +437,7 @@ priv fn pretend(h: u64, lever: str, to: str) needs { Os } {
         "point" => pretend_point(h, std.text.parse_u64(to) ?? 0, std.text.parse_u64(to) ?? 0)
         "spaces" => pretend_look(h)
         "space" => pretend_space(h, std.text.parse_u64(to) ?? 0)
+        "fit" => if autopair.Size.read(to) is .Some(size) { drive(h, [autopair.Peeked.Fit { size }]) }
         "press" => pretend_press(h, std.text.parse_u64(to) ?? 0)
         _ => log(h, "I don't know '$lever'")
     }

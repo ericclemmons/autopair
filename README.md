@@ -62,23 +62,27 @@ curl -fL https://github.com/ericclemmons/autopair/releases/download/v1.2.40/Auto
    - **A Dock or Other Hardware** — select a currently attached USB/Thunderbolt device.
 6. Attach the chosen display or hardware to the Mac that should own the devices.
 
-## Peek at the other Mac
+## Remote control of the other Mac
 
 Leave the display, keyboard and trackpad where they are, and use the other Mac in a
 full-screen Space. It can be shut, as long as it's awake and on the same network.
 
-1. On the Mac to look at, choose **Settings → Let My Other Macs Peek at This One**. It's
+1. On the Mac to look at, choose **Settings → Allow Remote Control of This Mac**. It's
    off until you do. Allow AutoPair under **Screen & System Audio Recording**
    and **Accessibility** when macOS asks, and open AutoPair again. The Mac you sit at needs
    neither.
-2. On the Mac you sit at, choose **Peek at Its Screen** below the other Mac's name. Swipe, or
-   press Control and an arrow key, to go back and forth. **Stop Peeking at …** ends it, on
-   either Mac.
+2. On the Mac you sit at, open the other Mac's submenu. Under **Remote Control**, choose
+   **Entire Screen** or one of its apps. A window opens at once, and the picture follows.
+   **Stop Remote Control** in the same submenu ends it; on the other Mac it's
+   **Stop It Using This Mac**.
 
-**Peek at One Window** lists the other Mac's windows and opens the one you pick in an
-ordinary window here, with a thin red frame. Resize it, and the window there gets the same
-size. For as long as you look, that window is on a display of its own that nobody sees on the
-other Mac, below a menu bar of its own. Then it goes back to where it was.
+**Entire Screen** gets a Space of its own. Swipe, or press Control and an arrow key, to go back
+and forth.
+
+An app opens in an ordinary window here, with a thin red frame. Resize it, and the window there
+gets the same size. For as long as you use it, that window is on a display of its own that
+nobody sees on the other Mac, below a menu bar of its own. Then it goes back to where it was. A
+pop-up menu that reaches beyond the window's edge is cut off.
 
 The other Mac's screen sits on a soft red background, with its name at the top left and a
 × to disconnect at the top right. Between them are its Spaces. Point at them
@@ -97,7 +101,7 @@ only. It goes to the other Mac with the first key or click you hold it for.
 
 Copied text goes both ways, except what a password manager marks as concealed. A Mac without
 a monitor gets a virtual display of your screen's size while you look, and its own screen
-shows the same. Pictures and keys travel over TLS, under a new key for each peek that is made
+shows the same. Pictures and keys travel over TLS, under a new key for each connection that is made
 from the secret the two Macs got when they were paired.
 
 A shut Mac without a monitor falls asleep, and AutoPair doesn't prevent that yet:
@@ -117,13 +121,14 @@ autopair type "hello" && autopair key return
 autopair leave
 ```
 
-`autopair help` has the rest. The other Mac has to let its trusted Macs peek, as above.
+`autopair help` has the rest. The other Mac has to allow remote control, as above.
 Without `--hidden` it opens here as from the menu, and the same commands work on it. One Mac
 can be looked at at a time. The other Mac has one pointer, so don't use it there meanwhile.
 
 ## If a device was asleep
 
-If a device was asleep during a handoff, wake it and choose **Connect Devices Again**.
+If a device was asleep during a handoff, wake it and choose **Connect
+Again** in its submenu.
 
 ## How handoff works
 
@@ -192,7 +197,7 @@ AutoPair instances can be discovered for setup but cannot release devices.
   suitable for a directly distributed/notarized app, but not for the Mac App Store,
   and a future macOS release could change it.
 - Bonjour discovery triggers macOS's Local Network permission prompt. Bluetooth
-  permission is also required. Only a Mac that lets others peek needs Screen Recording and
+  permission is also required. Only a Mac that allows remote control needs Screen Recording and
   Accessibility.
 - The six-digit code is intended for quick, in-person pairing. Generate it only while
   both Macs are present and cancel the code window when setup is finished.

@@ -71,6 +71,11 @@ pub extern service Kit {
     @objc_block("repeatable") fn plain_block(f: () -> ()) -> objc.ObjcBlock<fn() -> ()>
 
     // The app, its icon and its menu
+    @objc("setSubtitle:") fn set_subtitle(i: Obj, words: Option<Obj>)
+    @objc("setImage:") fn set_item_image(i: Obj, image: Option<Obj>)
+    @objc("initWithSize:") fn init_image(i: Obj, move s: objc.CgSize) -> Obj
+    @objc("lockFocus") fn draw_on(i: Obj)
+    @objc("unlockFocus") fn drawn_on(i: Obj)
     @objc("supermenu") fn menu_above(m: Obj) -> Option<Obj>
     @objc_class("NSApplication") fn app_class() -> objc.ObjcClass
     @objc("sharedApplication") fn app(c: objc.ObjcClass) -> Obj
