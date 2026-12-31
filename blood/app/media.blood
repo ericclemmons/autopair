@@ -1,0 +1,175 @@
+/// macOS as peeking needs it: screens, video, a window, and input. No decisions here either.
+namespace app
+
+/// CoreMedia's idea of a moment.
+@derive(Copy) @repr(C) pub struct Moment { pub value: i64, pub scale: i32, pub flags: u32, pub epoch: i64 }
+pub fn moment(value: i64, scale: i32) -> Moment { Moment { value, scale, flags: 1, epoch: 0 } }
+pub const NO_MOMENT: Moment = Moment { value: 0, scale: 0, flags: 0, epoch: 0 }
+
+pub extern service Media {
+    fn protocol(name: std.ffi.CStr) -> Option<Obj> = "objc_getProtocol"
+    fn add_protocol(c: objc.ObjcClass, p: Obj) -> bool = "class_addProtocol"
+    fn method_frame(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Obj, i64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    @objc("numberWithBool:") fn yes_no(c: objc.ObjcClass, b: bool) -> Obj
+    fn keep_ref(o: Obj) -> Obj = "CFRetain"
+    fn drop_ref(o: Obj) = "CFRelease"
+
+    // A virtual display. CoreGraphics has these classes, but Apple doesn't document them
+    @objc("setQueue:") fn set_queue(d: Obj, q: std.ffi.Ptr<Queue>)
+    @objc("setName:") fn set_name(d: Obj, s: Obj)
+    @objc("setMaxPixelsWide:") fn set_wide(d: Obj, n: u32)
+    @objc("setMaxPixelsHigh:") fn set_high(d: Obj, n: u32)
+    @objc("setSizeInMillimeters:") fn set_millimeters(d: Obj, move s: objc.CgSize)
+    @objc("setVendorID:") fn set_vendor(d: Obj, n: u32)
+    @objc("setProductID:") fn set_product(d: Obj, n: u32)
+    @objc("setSerialNum:") fn set_serial(d: Obj, n: u32)
+    @objc("initWithWidth:height:refreshRate:") fn init_mode(m: Obj, w: u32, h: u32, hz: f64) -> Obj
+    @objc("setModes:") fn set_modes(s: Obj, modes: Obj)
+    @objc("setHiDPI:") fn set_hidpi(s: Obj, n: u32)
+    @objc("initWithDescriptor:") fn init_display(d: Obj, descriptor: Obj) -> Option<Obj>
+    @objc("applySettings:") fn apply(d: Obj, s: Obj) -> bool
+    @objc("displayID") fn display_id(d: Obj) -> u32
+    fn main_display() -> u32 = "CGMainDisplayID"
+    fn display_bounds(id: u32) -> objc.CgRect = "CGDisplayBounds"
+    fn begin_displays(mut config: u64) -> i32 = "CGBeginDisplayConfiguration"
+    fn mirror(config: u64, display: u32, of: u32) -> i32 = "CGConfigureDisplayMirrorOfDisplay"
+    fn finish_displays(config: u64, how_long: u32) -> i32 = "CGCompleteDisplayConfiguration"
+
+    // Seeing the screen
+    fn may_see() -> bool = "CGPreflightScreenCaptureAccess"
+    fn ask_to_see() -> bool = "CGRequestScreenCaptureAccess"
+    fn may_type(options: Option<Obj>) -> bool = "AXIsProcessTrustedWithOptions"
+    @objc_class("SCShareableContent") fn content_class() -> objc.ObjcClass
+    @objc("getShareableContentWithCompletionHandler:") fn content(c: objc.ObjcClass, f: objc.ObjcBlock<fn(Option<Obj>, Option<Obj>) -> ()>)
+    @objc_block("repeatable") fn content_block(f: (Option<Obj>, Option<Obj>) -> ()) -> objc.ObjcBlock<fn(Option<Obj>, Option<Obj>) -> ()>
+    @objc("displays") fn content_displays(c: Obj) -> Obj
+    @objc_class("SCContentFilter") fn filter_class() -> objc.ObjcClass
+    @objc("initWithDisplay:excludingWindows:") fn init_filter(f: Obj, display: Obj, without: Obj) -> Obj
+    @objc_class("SCStreamConfiguration") fn stream_setup_class() -> objc.ObjcClass
+    @objc("setWidth:") fn set_width(c: Obj, n: u64)
+    @objc("setHeight:") fn set_height(c: Obj, n: u64)
+    @objc("setMinimumFrameInterval:") fn set_interval(c: Obj, move t: Moment)
+    @objc("setPixelFormat:") fn set_pixels(c: Obj, f: u32)
+    @objc("setShowsCursor:") fn set_shows_cursor(c: Obj, yes: bool)
+    @objc("setQueueDepth:") fn set_depth(c: Obj, n: i64)
+    @objc_class("SCStream") fn stream_class() -> objc.ObjcClass
+    @objc("initWithFilter:configuration:delegate:") fn init_stream(s: Obj, filter: Obj, setup: Obj, delegate: Obj) -> Obj
+    @objc("addStreamOutput:type:sampleHandlerQueue:error:") fn add_output(s: Obj, to: Obj, kind: i64, q: std.ffi.Ptr<Queue>, error: u64) -> bool
+    @objc("startCaptureWithCompletionHandler:") fn start_capture(s: Obj, f: objc.ObjcBlock<fn(Option<Obj>) -> ()>)
+    @objc("stopCaptureWithCompletionHandler:") fn stop_capture(s: Obj, f: objc.ObjcBlock<fn(Option<Obj>) -> ()>)
+    @objc("localizedDescription") fn why(e: Obj) -> Obj
+    fn picture_of(sample: Obj) -> Option<Obj> = "CMSampleBufferGetImageBuffer"
+    fn new_picture(allocator: u64, w: u64, h: u64, format: u32, attributes: Option<Obj>, mut out: u64) -> i32 = "CVPixelBufferCreate"
+    @objc("dictionaryWithObject:forKey:") fn dictionary_of(c: objc.ObjcClass, value: Obj, key: Obj) -> Obj
+
+    // Pictures to bytes
+    fn encoder(allocator: u64, w: i32, h: i32, codec: u32, spec: Obj, source: u64, data: u64, f: std.ffi.CFn<fn(u64, u64, i32, u32, Option<Obj>) -> ()>, ctx: u64, mut out: u64) -> i32 = "VTCompressionSessionCreate"
+    fn tune(session: Obj, key: Obj, value: Obj) -> i32 = "VTSessionSetProperty"
+    fn encode(session: Obj, picture: Obj, move at: Moment, move lasts: Moment, options: Option<Obj>, ctx: u64, info: u64) -> i32 = "VTCompressionSessionEncodeFrame"
+    fn end_encoder(session: Obj) = "VTCompressionSessionInvalidate"
+    fn sample_notes(sample: Obj, make: bool) -> Option<Obj> = "CMSampleBufferGetSampleAttachmentsArray"
+    fn sample_data(sample: Obj) -> Option<Obj> = "CMSampleBufferGetDataBuffer"
+    fn sample_format(sample: Obj) -> Option<Obj> = "CMSampleBufferGetFormatDescription"
+    fn data_length(b: Obj) -> u64 = "CMBlockBufferGetDataLength"
+    fn copy_data(b: Obj, from: u64, n: u64, @ptr mut into: [u8]) -> i32 = "CMBlockBufferCopyDataBytes"
+    fn format_extras(f: Obj) -> Option<Obj> = "CMFormatDescriptionGetExtensions"
+
+    // Bytes to pictures
+    fn new_format(allocator: u64, codec: u32, w: i32, h: i32, extras: Obj, mut out: u64) -> i32 = "CMVideoFormatDescriptionCreate"
+    fn new_data(allocator: u64, memory: u64, n: u64, block: u64, source: u64, from: u64, length: u64, flags: u32, mut out: u64) -> i32 = "CMBlockBufferCreateWithMemoryBlock"
+    fn fill_data(@ptr bytes: [u8], b: Obj, at: u64, n: u64) -> i32 = "CMBlockBufferReplaceDataBytes"
+    fn new_sample(allocator: u64, data: Obj, format: Obj, samples: i64, timings: i64, timing: u64, sizes: i64, mut size: u64, mut out: u64) -> i32 = "CMSampleBufferCreateReady"
+    @objc("dataWithBytes:length:") fn bytes_object(c: objc.ObjcClass, @ptr b: [u8], n: u64) -> Obj
+    @objc_class("AVSampleBufferDisplayLayer") fn video_layer_class() -> objc.ObjcClass
+    @objc("layer") fn new_layer(c: objc.ObjcClass) -> Obj
+    @objc("setVideoGravity:") fn set_gravity(l: Obj, g: Obj)
+    @objc("enqueueSampleBuffer:") fn show(l: Obj, sample: Obj)
+    @objc("status") fn layer_status(l: Obj) -> i64
+    @objc("flush") fn flush(l: Obj)
+
+    // The window
+    @objc_class("NSWindow") fn window_class() -> objc.ObjcClass
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: Obj, move r: objc.CgRect, style: u64, backing: u64, later: bool) -> Obj
+    @objc("setReleasedWhenClosed:") fn set_released(w: Obj, yes: bool)
+    @objc("setCollectionBehavior:") fn set_behavior(w: Obj, b: u64)
+    @objc("setAcceptsMouseMovedEvents:") fn set_mouse_moved(w: Obj, yes: bool)
+    @objc("setBackgroundColor:") fn set_background(w: Obj, c: Obj)
+    @objc("contentView") fn content_view(w: Obj) -> Obj
+    @objc("setWantsLayer:") fn set_wants_layer(v: Obj, yes: bool)
+    @objc("layer") fn layer(v: Obj) -> Obj
+    @objc("addSublayer:") fn add_layer(l: Obj, more: Obj)
+    @objc("setAutoresizingMask:") fn set_layer_resizing(l: Obj, m: u32)
+    @objc("makeKeyAndOrderFront:") fn to_front(w: Obj, s: Option<Obj>)
+    @objc("toggleFullScreen:") fn toggle_full(w: Obj, s: Option<Obj>)
+    @objc("close") fn close(w: Obj)
+    @objc("center") fn center(w: Obj)
+    @objc("mainScreen") fn main_screen(c: objc.ObjcClass) -> Option<Obj>
+    @objc("frame") fn frame(s: Obj) -> objc.CgRect
+
+    // What is typed and clicked
+    @objc_class("NSEvent") fn event_class() -> objc.ObjcClass
+    @objc("addLocalMonitorForEventsMatchingMask:handler:") fn on_events(c: objc.ObjcClass, mask: u64, f: objc.ObjcBlock<fn(Obj) -> Option<Obj>>) -> Option<Obj>
+    @objc("removeMonitor:") fn stop_events(c: objc.ObjcClass, m: Obj)
+    @objc_block("repeatable") fn event_block(f: Obj -> Option<Obj>) -> objc.ObjcBlock<fn(Obj) -> Option<Obj>>
+    @objc("type") fn event_kind(e: Obj) -> u64
+    @objc("window") fn event_window(e: Obj) -> Option<Obj>
+    @objc("locationInWindow") fn event_place(e: Obj) -> objc.CgPoint
+    @objc("clickCount") fn event_clicks(e: Obj) -> i64
+    @objc("buttonNumber") fn event_button(e: Obj) -> i64
+    @objc("keyCode") fn event_code(e: Obj) -> u16
+    @objc("modifierFlags") fn event_flags(e: Obj) -> u64
+    @objc("CGEvent") fn event_raw(e: Obj) -> Option<Obj>
+    fn event_bytes(allocator: u64, e: Obj) -> Option<Obj> = "CGEventCreateData"
+    fn event_from(allocator: u64, d: Obj) -> Option<Obj> = "CGEventCreateFromData"
+    fn event_type(e: Obj) -> u32 = "CGEventGetType"
+    fn set_event_type(e: Obj, t: u32) = "CGEventSetType"
+    fn set_event_flags(e: Obj, f: u64) = "CGEventSetFlags"
+    fn set_event_place(e: Obj, move p: objc.CgPoint) = "CGEventSetLocation"
+    fn set_event_number(e: Obj, field: u32, n: i64) = "CGEventSetIntegerValueField"
+    fn key_event(source: u64, code: u16, down: bool) -> Option<Obj> = "CGEventCreateKeyboardEvent"
+    fn mouse_event(source: u64, kind: u32, move p: objc.CgPoint, button: u32) -> Option<Obj> = "CGEventCreateMouseEvent"
+    fn post(tap: u32, e: Obj) = "CGEventPost"
+
+    // Staying awake
+    @objc("beginActivityWithOptions:reason:") fn begin_activity(p: Obj, options: u64, reason: Obj) -> Obj
+    @objc("endActivity:") fn end_activity(p: Obj, a: Obj)
+    fn somebody_is_here(name: Obj, kind: u32, mut id: u32) -> i32 = "IOPMAssertionDeclareUserActivity"
+
+    // The shortcuts for the Space on the left and on the right. Not documented either
+    fn shortcut_on(key: i32) -> bool = "CGSIsSymbolicHotKeyEnabled"
+    fn turn_shortcut(key: i32, on: bool) -> i32 = "CGSSetSymbolicHotKeyEnabled"
+
+    // The pointer
+    @objc_class("NSCursor") fn cursor_class() -> objc.ObjcClass
+    @objc("currentSystemCursor") fn cursor_now(c: objc.ObjcClass) -> Option<Obj>
+    @objc("image") fn cursor_image(c: Obj) -> Obj
+    @objc("hotSpot") fn cursor_spot(c: Obj) -> objc.CgPoint
+    @objc("TIFFRepresentation") fn tiff(i: Obj) -> Option<Obj>
+    @objc("isEqualToData:") fn same_data(d: Obj, other: Obj) -> bool
+    @objc_class("NSBitmapImageRep") fn bitmap_class() -> objc.ObjcClass
+    @objc("imageRepWithData:") fn bitmap_of(c: objc.ObjcClass, d: Obj) -> Option<Obj>
+    @objc("initWithData:") fn init_image(i: Obj, d: Obj) -> Option<Obj>
+    @objc("setSize:") fn set_image_size(i: Obj, move s: objc.CgSize)
+    @objc("initWithImage:hotSpot:") fn init_cursor(c: Obj, image: Obj, move spot: objc.CgPoint) -> Obj
+    @objc("set") fn set_cursor(c: Obj)
+
+    // The clipboard
+    @objc("changeCount") fn copies(p: Obj) -> i64
+    @objc("stringForType:") fn copied(p: Obj, kind: Obj) -> Option<Obj>
+    @objc("types") fn copied_types(p: Obj) -> Option<Obj>
+    @objc("containsObject:") fn contains(a: Obj, o: Obj) -> bool
+
+    // A line under a key both Macs know
+    fn nw_keyed(tls: objc.ObjcBlock<fn(Obj) -> ()>, tcp: objc.ObjcBlock<fn(Obj) -> ()>) -> Obj = "nw_parameters_create_secure_tcp"
+    fn tls_options(o: Obj) -> Obj = "nw_tls_copy_sec_protocol_options"
+    fn add_key(o: Obj, key: Obj, name: Obj) = "sec_protocol_options_add_pre_shared_key"
+    fn add_suite(o: Obj, suite: u16) = "sec_protocol_options_append_tls_ciphersuite"
+    fn no_delay(o: Obj, yes: bool) = "nw_tcp_options_set_no_delay"
+    fn keepalive(o: Obj, yes: bool) = "nw_tcp_options_set_enable_keepalive"
+    fn keepalive_after(o: Obj, seconds: u32) = "nw_tcp_options_set_keepalive_idle_time"
+    fn keepalive_every(o: Obj, seconds: u32) = "nw_tcp_options_set_keepalive_interval"
+    fn keepalive_times(o: Obj, n: u32) = "nw_tcp_options_set_keepalive_count"
+    fn service(name: std.ffi.CStr, kind: std.ffi.CStr, domain: std.ffi.CStr) -> Obj = "nw_endpoint_create_bonjour_service"
+
+    @c_symbol("ap_encoded") fn encoded() -> std.ffi.CFn<fn(u64, u64, i32, u32, Option<Obj>) -> ()>
+}

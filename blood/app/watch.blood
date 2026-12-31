@@ -13,7 +13,7 @@ pub fn external_displays() -> Vec<str> needs { Os } {
     out
 }
 /// A virtual display that Peek made, so that a shut Mac has a screen to share. Nobody sits at it, so it is no reason to claim the devices.
-priv fn is_peek(id: u32) -> bool needs { Os } { Kit.display_vendor(id) == 0x4150 && Kit.display_model(id) == 0x5045 }
+priv fn is_peek(id: u32) -> bool needs { Os } { Kit.display_vendor(id) == autopair.PEEK_VENDOR && Kit.display_model(id) == autopair.PEEK_MODEL }
 priv fn screen_name(id: u32) -> str needs { Os } {
     let screens = Kit.screens(Kit.screen_class())
     for i in 0u64..Kit.count(screens) {

@@ -25,7 +25,7 @@ app)
   set_plist CFBundleIdentifier -string com.ericclemmons.AutoPair.dev
   set_plist CFBundleName -string "AutoPair Dev"
   set_plist CFBundleExecutable -string "AutoPair Dev"
-  set_plist NSBonjourServices -json '["_autopair._tcp", "_apbpretend._tcp"]'
+  set_plist NSBonjourServices -json '["_autopair._tcp", "_autopair-peek._tcp", "_apbpretend._tcp"]'
   sign -
   echo "Pretend: open \"$PWD/$out\" --args --pretend"
   echo "Real:    open \"$PWD/$out\""

@@ -25,6 +25,7 @@ pub struct App {
     /// macOS announces a dock in pieces, so we look again on every step for a while.
     pub looks_until: u64
     pub net: Net
+    pub peek: Peek
     pub opening: Option<u32>
     pub pairing: Option<Pairing>
     pub sleep_token: Option<i64>
@@ -180,7 +181,7 @@ pub fn save(h: u64) needs { Os } {
     let (path, text) = with<(str, str)>(h) { mut a =>
         let s = autopair.Settings {
             id: a.trust.me.id.clone(), trigger: a.mac.kind, hardware: a.hardware.clone(), devices: a.saved.clone(), trusted: a.trust.trusted.clone()
-            pretend_paired: a.pretend.paired.clone()
+            peek: if a.peek.allowed { .Some(true) } else { .None }, pretend_paired: a.pretend.paired.clone()
         }
         ("${a.folder()}/settings.json", std.json.encode(s))
     }

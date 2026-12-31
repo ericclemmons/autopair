@@ -27,6 +27,7 @@
     <key>NSBonjourServices</key>
     <array>
         <string>_autopair._tcp</string>
+        <string>_autopair-peek._tcp</string>
     </array>
 </dict>
 </plist>

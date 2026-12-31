@@ -1,0 +1,125 @@
+/// Peeking: one Mac shows a trusted Mac's screen in a window and types on it. Here is what the two say while they do.
+/// The request goes over the usual signed messages. The picture has a line of its own, under a key made from the secret both Macs keep.
+namespace autopair
+
+/// The virtual display a peeked-at Mac makes for itself. AutoPair knows it by these, and doesn't take it for a monitor.
+pub const PEEK_VENDOR: u32 = 0x4150
+pub const PEEK_MODEL: u32 = 0x5045
+
+/// How big the window's screen is.
+@derive(Copy, Eq, Show) pub struct Size { pub w: u32, pub h: u32 }
+pub fn Size.text(s: Size) -> str { "${s.w}x${s.h}" }
+/// A size somebody may ask for: even, and no bigger than the encoder takes.
+pub fn Size.read(s: str) -> Option<Size> {
+    let parts = std.text.splitn(s, "x", 2)
+    if parts.len() != 2 { return .None }
+    let w = std.text.parse_u64(parts[0]) ?? return .None
+    let h = std.text.parse_u64(parts[1]) ?? return .None
+    if w < 640 || h < 400 || w > 7680 || h > 4320 { return .None }
+    .Some(Size { w: (w - w % 2).to_u32(), h: (h - h % 2).to_u32() })
+}
+
+/// The key of one peek. The name is new each time, so the key is too.
+pub fn Trusted.peek_key(t: Trusted, name: str) -> [u8; 32] { std.crypto.hmac_sha256(t.secret, std.bytes.of_str("AutoPair peek|$name")) }
+
+// ── On the line: four bytes of length, one that says what it is, then the rest ──
+
+pub const PEEK_LONGEST: u64 = 33_554_432
+
+@derive(Copy, Eq, Show) pub enum MouseMove { Move, Down, Up }
+@derive(Eq, Show) pub enum Peeked {
+    /// One picture. A picture that stands on its own brings what the decoder has to know first.
+    Picture { size: Size, setup: Vec<u8>, sample: Vec<u8> }
+    /// The pointer's looks, as a PNG.
+    Pointer { w: u32, h: u32, x: u32, y: u32, png: Vec<u8> }
+    /// Where it is on the picture, in 65535ths.
+    Mouse { how: MouseMove, button: u8, clicks: u8, x: u16, y: u16 }
+    Scroll { x: u16, y: u16, event: Vec<u8> }
+    Key { code: u16, down: bool, flags: u64 }
+    /// The window isn't in front any more: let go of every key and button.
+    LetGo
+    /// The decoder lost the thread.
+    StartOver
+    Copied { text: str }
+}
+
+pub fn Peeked.frame(p: Peeked) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(0)
+    match p {
+        .Picture { size, setup, sample } => {
+            out.push_byte(1); out.push_u32_be(size.w); out.push_u32_be(size.h)
+            out.push_u32_be(setup.len().to_u32()); out.push_bytes(setup); out.push_bytes(sample)
+        }
+        .Pointer { w, h, x, y, png } => { out.push_byte(2); out.push_u32_be(w); out.push_u32_be(h); out.push_u32_be(x); out.push_u32_be(y); out.push_bytes(png) }
+        .Mouse { how, button, clicks, x, y } => {
+            out.push_byte(3); out.push_byte(match how { .Move => 0, .Down => 1, .Up => 2 }); out.push_byte(button); out.push_byte(clicks)
+            out.push_u16_be(x); out.push_u16_be(y)
+        }
+        .Scroll { x, y, event } => { out.push_byte(4); out.push_u16_be(x); out.push_u16_be(y); out.push_bytes(event) }
+        .Key { code, down, flags } => { out.push_byte(5); out.push_u16_be(code); out.push_byte(if down { 1 } else { 0 }); out.push_u64_be(flags) }
+        .LetGo => out.push_byte(6)
+        .StartOver => out.push_byte(7)
+        .Copied { text } => { out.push_byte(8); out.push_str(text) }
+    }
+    out.put_u32_be(0, (out.len() - 4).to_u32())
+    std.bytes.Bytes.into_vec(move out)
+}
+/// How long the rest is, after the first four bytes.
+pub fn peek_length(head: [u8]) -> Option<u64> {
+    if head.len() != 4 { return .None }
+    let n = number(head)
+    if n == 0 || n > PEEK_LONGEST { .None } else { .Some(n) }
+}
+priv fn number(b: [u8]) -> u64 { let n: u64 = 0; for x in b { n = (n << 8) | x.to_u64() }; n }
+
+pub fn Peeked.read(b: [u8]) -> Option<Peeked> {
+    if b.is_empty() { return .None }
+    let r = b[1..]
+    match b[0] {
+        1 => {
+            if r.len() < 12 { return .None }
+            let setup = number(r[8..12])
+            if setup > r.len() - 12 { return .None }
+            .Some(.Picture { size: Size { w: number(r[0..4]).to_u32(), h: number(r[4..8]).to_u32() }, setup: r[12..12 + setup].to_vec(), sample: r[12 + setup..].to_vec() })
+        }
+        2 => if r.len() < 16 { .None } else { .Some(.Pointer { w: number(r[0..4]).to_u32(), h: number(r[4..8]).to_u32(), x: number(r[8..12]).to_u32(), y: number(r[12..16]).to_u32(), png: r[16..].to_vec() }) }
+        3 => {
+            if r.len() != 7 || r[0] > 2 || r[1] > 31 { return .None }
+            .Some(.Mouse { how: match r[0] { 0 => .Move, 1 => .Down, _ => .Up }, button: r[1], clicks: r[2], x: number(r[3..5]).to_u16(), y: number(r[5..7]).to_u16() })
+        }
+        4 => if r.len() < 4 { .None } else { .Some(.Scroll { x: number(r[0..2]).to_u16(), y: number(r[2..4]).to_u16(), event: r[4..].to_vec() }) }
+        5 => if r.len() != 11 { .None } else { .Some(.Key { code: number(r[0..2]).to_u16(), down: r[2] != 0, flags: number(r[3..11]) }) }
+        6 => .Some(.LetGo)
+        7 => .Some(.StartOver)
+        8 => { let text = std.text.from_utf8_slice(r) ?? return .None; .Some(.Copied { text }) }
+        _ => .None
+    }
+}
+
+// ── Keys ────────────────────────────────────────────────────────────────────
+
+const CONTROL: u64 = 0x40000
+const OPTION: u64 = 0x80000
+const COMMAND: u64 = 0x100000
+/// Left and right Option each have a bit of their own.
+const OPTION_SIDES: u64 = 0x60
+
+/// Control and an arrow key moves between Spaces, and macOS keeps that for the Mac somebody sits at.
+/// So Control, Option and an arrow is that key for the other Mac.
+pub fn peek_flags(code: u16, flags: u64) -> u64 {
+    if code < 123 || code > 126 || flags & (CONTROL | OPTION | COMMAND) != CONTROL | OPTION { return flags }
+    flags & ~(OPTION | OPTION_SIDES)
+}
+/// Shift, Control and so on, which macOS tells apart from other keys.
+pub fn is_modifier(code: u16) -> bool { code >= 54 && code <= 63 }
+
+/// Where a point of the window is on a picture that keeps its shape, in 65535ths. Nothing in the black bars.
+pub fn on_picture(x: f64, y: f64, w: f64, h: f64, picture: Size) -> Option<(u16, u16)> {
+    if w <= 0.0 || h <= 0.0 || picture.w == 0 || picture.h == 0 { return .None }
+    let (pw, ph) = (picture.w.to_f64(), picture.h.to_f64())
+    let scale = std.num.min(w / pw, h / ph)
+    let (fx, fy) = ((x - (w - pw * scale) / 2.0) / (pw * scale), (y - (h - ph * scale) / 2.0) / (ph * scale))
+    if fx < 0.0 || fy < 0.0 || fx > 1.0 || fy > 1.0 { return .None }
+    .Some(((fx * 65535.0).to_u16(), (fy * 65535.0).to_u16()))
+}

@@ -8,7 +8,7 @@ pub struct Found { pub id: str, pub name: str, pub endpoint: Obj }
 pub struct Answer { pub from: str, pub text: str }
 /// One question to all trusted Macs.
 priv struct Round { id: u32, ask: Ask, left: u64, all: bool, any: bool, answers: Vec<Answer> }
-priv enum For { Round { round: u32, with: str }, Pairing { with: str, code: str, nonce: Vec<u8> }, Incoming }
+priv enum For { Round { round: u32, with: str }, Pairing { with: str, code: str, nonce: Vec<u8> }, Peek { with: str }, Incoming }
 priv struct Talk { id: u32, line: Obj, why: For, frame: Vec<u8>, reading: bool }
 /// A Mac that waits for us to let go.
 priv struct Waiting { ask: u32, talk: u32, from: str, devices: Vec<str> }
@@ -163,6 +163,19 @@ pub fn pair_mac(h: u64, id: str, code: str) needs { Os } {
     talk(h, e, m, .Pairing { with: id.clone(), code: code.clone(), nonce }, ANSWERS_WITHIN)
 }
 
+/// Asks a Mac to show its screen, on a display of this size.
+pub fn ask_to_peek(h: u64, id: str, size: autopair.Size) needs { Os } {
+    let nonce = random(16)
+    let at = wall()
+    let ready = with<Option<(Obj, autopair.Message)>>(h) { mut a =>
+        let e = a.reach(id) ?? return .None
+        let to = a.trust.find(id) ?? return .None
+        .Some((e, a.trust.say("peek", to, [size.text()], at, nonce)))
+    }
+    let .Some((e, m)) = ready else { peek_refused(h, id, "away"); return }
+    talk(h, e, m, .Peek { with: id.clone() }, ANSWERS_WITHIN)
+}
+
 // ── One connection ──────────────────────────────────────────────────────────
 
 priv fn talk(h: u64, to: Obj, m: autopair.Message, move why: For, within: u64) needs { Os } {
@@ -253,6 +266,17 @@ priv fn end(h: u64, id: u32, m: Option<autopair.Message>) needs { Os } {
             }
             finish_part(h, round)
         }
+        .Peek { with: other } => {
+            let at = wall()
+            let .Some(x) = m else { peek_refused(h, other, "silent"); return }
+            let said = with<Option<str>>(h) { mut a =>
+                if x.senderID != other || !a.trust.believes(x, x.action, at) { return .None }
+                let words = x.addresses.clone() ?? []
+                if words.len() == 1 && (x.action == "peeking" || x.action == "peekRefused") { .Some("${x.action}:${words[0]}") } else { .None }
+            }
+            let parts = std.text.splitn(said ?? "peekRefused:silent", ":", 2)
+            if parts[0] == "peeking" { start_viewing(h, other, parts[1]) } else { peek_refused(h, other, parts[1]) }
+        }
         .Pairing { with: other, code, nonce } => {
             let .Some(x) = m else { paired_mac(h, .Err(.ConnectionFailed)); return }
             let result = with<Result<autopair.Computer, autopair.PairError>>(h) { mut a => a.trust.paired(x, other, code, nonce) }
@@ -280,7 +304,7 @@ priv fn answer(h: u64, id: u32, line: Obj, m: autopair.Message) needs { Os } {
         return
     }
     let devices = m.addresses.clone() ?? []
-    let known = m.action == "release" || m.action == "ownershipQuery" || m.action == "diagnostics"
+    let known = m.action == "release" || m.action == "ownershipQuery" || m.action == "diagnostics" || m.action == "peek"
     if !known || !(with<bool>(h) { mut a => a.trust.believes(m, m.action, at) }) {
         log(h, "network: ignored a message we can't trust")
         end(h, id, .None)
@@ -293,6 +317,13 @@ priv fn answer(h: u64, id: u32, line: Obj, m: autopair.Message) needs { Os } {
             ask
         }
         tell(h, .PeerAsks { ask, devices })
+        return
+    }
+    if m.action == "peek" {
+        let (action, word) = match start_hosting(h, m.senderID, if devices.len() == 1 { devices[0] } else { "" }) { .Ok(name) => ("peeking", name), .Err(why) => ("peekRefused", why) }
+        let nonce = random(16)
+        let reply = with<Option<autopair.Message>>(h) { mut a => let to = a.trust.find(m.senderID) ?? return .None; .Some(a.trust.say(action, to, [word.clone()], at, nonce)) }
+        if reply is .Some(r) { send(line, r.frame() ?? [], h, id) } else { end(h, id, .None) }
         return
     }
     let more: Option<str> = if m.action == "diagnostics" { .Some(diagnostics(h, 48000)) } else { .None }
