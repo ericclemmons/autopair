@@ -52,7 +52,7 @@ test "the Spaces sit in the middle, and never on the name" {
             let all = tiles(n, 1800.0, 220.0, 2.4, big)
             assert all.len() == n
             assert all[0].x >= 219.9
-            assert std.num.abs(all[0].x - (1800.0 - all[n - 1].x - all[n - 1].w)) < 0.01
+            assert std.f64.abs(all[0].x - (1800.0 - all[n - 1].x - all[n - 1].w)) < 0.01
         }
     }
     assert tiles(0, 1800.0, 220.0, 2.4, true).is_empty()

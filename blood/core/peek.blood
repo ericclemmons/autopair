@@ -67,7 +67,7 @@ pub fn Peeked.frame(p: Peeked) -> Vec<u8> {
         .Copied { text } => { out.push_byte(8); out.push_str(text) }
         .Spaces { current, pictures } => {
             out.push_byte(9); out.push_byte(current)
-            for p in pictures { out.push_u32_be(p.len().to_u32()); out.push_bytes(p) }
+            for one in pictures { out.push_u32_be(one.len().to_u32()); out.push_bytes(one) }
         }
         .ShowSpaces => out.push_byte(10)
         .GoTo { space } => { out.push_byte(11); out.push_byte(space) }
