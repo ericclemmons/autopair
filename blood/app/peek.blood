@@ -33,6 +33,7 @@ priv struct View {
     size: autopair.Size, format: Option<Obj>, pointer: Option<Obj>, copies: i64, shown: u64
     /// A mouse button went down on the picture and isn't up yet.
     held: bool
+    modifiers: autopair.Modifiers
 }
 
 const PEEK_KIND: std.ffi.CStr = c"_autopair-peek._tcp"
@@ -407,7 +408,7 @@ priv fn peek_beat(h: u64, id: u32) needs { Os } {
     if real { send_pointer(h, id, line) }
     if beat % 5 == 0 {
         let last = with<i64>(h) { mut a => for x in a.peek.host { return x.copies }; 0 }
-        if copied_since(last) is .Some((count, words)) {
+        if copied_since(last, false) is .Some((count, words)) {
             with<()>(h) { mut a => for x in mut a.peek.host { x.copies = count } }
             if real && words is .Some(w) { say_on(h, id, line, .Copied { text: w }, false) }
         }
@@ -442,12 +443,13 @@ priv fn send_pointer(h: u64, id: u32, line: Obj) needs { Os } {
 
 const WORDS: str = "public.utf8-plain-text"
 /// What was copied since `last`. Password managers mark what nobody should pass on, and it isn't.
-priv fn copied_since(last: i64) -> Option<(i64, Option<str>)> needs { Os } {
+/// `pasting`: also what an app only put there to paste it, as dictation does.
+priv fn copied_since(last: i64, pasting: bool) -> Option<(i64, Option<str>)> needs { Os } {
     let p = Kit.pasteboard(Kit.pasteboard_class())
     let count = Media.copies(p)
     if count == last { return .None }
     if Media.copied_types(p) is .Some(kinds) {
-        for secret in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"] { if Media.contains(kinds, ns(secret)) { return .Some((count, .None)) } }
+        for secret in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"] { if Media.contains(kinds, ns(secret)) && !(pasting && secret == "org.nspasteboard.TransientType") { return .Some((count, .None)) } }
     }
     let words = text(Media.copied(p, ns(WORDS)))
     .Some((count, if words.is_empty() || words.len() > 1000000 { .None } else { .Some(words) }))
@@ -458,6 +460,9 @@ priv fn put_copied(words: str) -> i64 needs { Os } {
     let _ = Kit.set_pasteboard(p, ns(words), ns(WORDS))
     Media.copies(p)
 }
+
+/// How far, in lines, fractions and points; whether by trackpad; and where in the gesture it is, with its momentum.
+const SCROLL_FIELDS: [u32; 11] = [88, 11, 12, 93, 94, 96, 97, 99, 100, 123, 137]
 
 /// What the guest does, done here.
 priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
@@ -489,8 +494,14 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
         .Scroll { x, y, event } => {
             let d = Media.bytes_object(Kit.ns_data_class(), event, event.len())
             let .Some(e) = Media.event_from(0, d) else { return }
-            // Nothing but a scroll comes in this way.
-            if Media.event_type(e) == 22 { Media.set_event_place(e, place(h, x, y)); Media.post(0, e) }
+            // Nothing but a scroll comes in this way. A new one: the old one names a window of the other Mac, and apps drop it for that.
+            if Media.event_type(e) == 22 && Media.scroll_event(0, 0, 2, 0, 0, 0) is .Some(s) {
+                for f in SCROLL_FIELDS { Media.set_event_number(s, f, Media.event_number(e, f)) }
+                Media.set_event_flags(s, Media.event_flags_of(e))
+                Media.set_event_place(s, place(h, x, y))
+                Media.post(0, s)
+                Media.drop_ref(s)
+            }
             Media.drop_ref(e)
         }
         _ => ()
@@ -586,7 +597,7 @@ pub fn start_viewing(h: u64, with_: str, service: str) needs { Os } {
     let copies = Media.copies(Kit.pasteboard(Kit.pasteboard_class()))
     let id = with<u32>(h) { mut a =>
         let id = a.id()
-        a.peek.view.push(View { id, with: them.id.clone(), name: them.name.clone(), line, window: .None, layer: .None, events: .None, size: autopair.Size { w: 0, h: 0 }, format: .None, pointer: .None, copies, shown: 0, held: false })
+        a.peek.view.push(View { id, with: them.id.clone(), name: them.name.clone(), line, window: .None, layer: .None, events: .None, size: autopair.Size { w: 0, h: 0 }, format: .None, pointer: .None, copies, shown: 0, held: false, modifiers: autopair.Modifiers { waiting: [] } })
         id
     }
     Kit.nw_connection_queue(line, Kit.main_queue())
@@ -612,13 +623,22 @@ priv fn line_open(h: u64, id: u32, line: Obj) needs { Os } {
 priv fn view_later(h: u64, id: u32, line: Obj) needs { Os } { in_ms(500, Kit.plain_block() { view_beat(h, id, line) }) }
 priv fn beat_later(h: u64, id: u32) needs { Os } { in_ms(100, Kit.plain_block() { peek_beat(h, id) }) }
 priv fn view_beat(h: u64, id: u32, line: Obj) needs { Os } {
+    if !(with<bool>(h) { mut a => a.peek.view.any({ v => v.id == id }) }) { return }
+    share_copied(h, id, line, false)
+    view_later(h, id, line)
+}
+priv fn share_copied(h: u64, id: u32, line: Obj, pasting: bool) needs { Os } {
     let state = with<Option<(i64, bool)>>(h) { mut a => for v in a.peek.view { if v.id == id { return .Some((v.copies, a.peek.real)) } }; .None }
     let .Some((last, real)) = state else { return }
-    if copied_since(last) is .Some((count, words)) {
+    if copied_since(last, pasting) is .Some((count, words)) {
         with<()>(h) { mut a => for v in mut a.peek.view { v.copies = count } }
         if real && words is .Some(w) { say_on(h, id, line, .Copied { text: w }, false) }
     }
-    view_later(h, id, line)
+}
+/// The modifiers held so far, now that they are for the other Mac.
+priv fn send_modifiers(h: u64, id: u32, line: Obj, flags: u64) needs { Os } {
+    let codes = with<Vec<u16>>(h) { mut a => for v in mut a.peek.view { return std.mem.take(mut v.modifiers.waiting) }; [] }
+    for code in codes { say_on(h, id, line, .Key { code, down: true, flags: autopair.peek_flags(code, flags) }, false) }
 }
 
 priv fn show_peeked(h: u64, id: u32, line: Obj, p: autopair.Peeked) needs { Os } {
@@ -752,7 +772,16 @@ priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
     if kind >= 10 && kind <= 12 {
         let code = Media.event_code(e)
         let flags = autopair.peek_flags(code, Media.event_flags(e))
-        say_on(h, id, line, .Key { code, down: kind == 10 || (kind == 12 && modifier_down(code, flags)), flags }, false)
+        let down = kind == 10 || (kind == 12 && modifier_down(code, flags))
+        if kind == 12 {
+            let now_ = with<bool>(h) { mut a => for v in mut a.peek.view { return if down { v.modifiers.pressed(code, v.held) } else { v.modifiers.released(code) } }; false }
+            if !now_ { return true }
+        } else if down {
+            send_modifiers(h, id, line, Media.event_flags(e))
+            // With Command: what was copied here has to be there before it's pasted.
+            if flags & 0x100000 != 0 { share_copied(h, id, line, true) }
+        }
+        say_on(h, id, line, .Key { code, down, flags }, false)
         return true
     }
     let p = Media.event_place(e)
@@ -773,6 +802,7 @@ priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
     let .Some((x, y)) = autopair.near_picture(left, top, wide, tall, size) else { return false }
     if how != .Move { with<()>(h) { mut a => for v in mut a.peek.view { v.held = how == .Down } } }
     if pointer is .Some(c) { Media.set_cursor(c) }
+    if how == .Down || kind == 22 { send_modifiers(h, id, line, Media.event_flags(e)) }
     if kind == 22 {
         let .Some(raw) = Media.event_raw(e) else { return true }
         let .Some(d) = Media.event_bytes(0, raw) else { return true }
@@ -796,7 +826,7 @@ priv fn modifier_down(code: u16, flags: u64) -> bool {
 @c_fn("ap_window_behind") pub fn window_behind_cb(this: Obj, cmd: objc.ObjcSel, note: Obj) {
     provide { Os } {
         let h = home_of(this)
-        let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line)) }; .None }
+        let to = with<Option<(u32, Obj)>>(h) { mut a => for v in mut a.peek.view { v.modifiers.waiting = []; return .Some((v.id, v.line)) }; .None }
         if to is .Some((id, line)) { say_on(h, id, line, .LetGo, false) }
     }
 }

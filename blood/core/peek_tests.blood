@@ -49,3 +49,21 @@ test "each peek has a key of its own, and both Macs come to the same" {
     assert a.peek_key("one") == b.peek_key("one")
     assert a.peek_key("one") != a.peek_key("two")
 }
+
+test "a modifier held alone stays on this Mac" {
+    let m = Modifiers { waiting: [] }
+    assert !m.pressed(58, false)
+    assert !m.released(58)
+    assert m.waiting.is_empty()
+}
+test "a modifier crosses over with the key it's held for, and so does its end" {
+    let m = Modifiers { waiting: [] }
+    assert !m.pressed(55, false)
+    assert std.mem.take(mut m.waiting) == [55u16]
+    assert m.released(55)
+}
+test "a modifier counts at once in a drag, and Caps Lock always" {
+    let m = Modifiers { waiting: [] }
+    assert m.pressed(58, true)
+    assert m.pressed(57, false)
+}
