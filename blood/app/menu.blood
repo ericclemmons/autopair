@@ -394,6 +394,7 @@ priv fn pretend(h: u64, lever: str, to: str) needs { Os } {
         // As macOS does it: on a thread that isn't ours.
         "link" => Kit.after(Kit.time(0, 0), Kit.any_queue(0, 0), h, Calls.elsewhere())
         "point" => pretend_point(h, std.text.parse_u64(to) ?? 0, std.text.parse_u64(to) ?? 0)
+        "spaces" => pretend_look(h)
         "space" => pretend_space(h, std.text.parse_u64(to) ?? 0)
         "press" => pretend_press(h, std.text.parse_u64(to) ?? 0)
         _ => log(h, "I don't know '$lever'")

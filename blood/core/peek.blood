@@ -172,6 +172,20 @@ pub fn tiles(count: u64, width: f64, aside: f64, shape: f64, big: bool) -> Vec<T
     [Tile { x: left + i.to_f64() * (w + gap), y: if big { 16.0 } else { 10.0 }, w, h } for i in 0u64..count]
 }
 
+/// Whether the pointer wants the Spaces big. It has to touch one to open them: right above the picture it's on its way to the menu bar.
+/// Once they are big, the gaps and the edge around them count too.
+pub fn wants_big(all: [Tile], x: f64, y: f64, big: bool) -> bool {
+    if all.len() < 2 { return false }
+    let (first, last) = (all[0], all[all.len() - 1])
+    let slack = if big { 14.0 } else { 0.0 }
+    let above = if big { 0.0 } else { first.y }
+    x >= first.x - slack && x <= last.x + last.w + slack && y >= above && y <= first.y + first.h + slack
+}
+
+/// The Space this Mac shows, or is on its way to. macOS names the old one for the second its swipe takes, and going by that swipes too far.
+@derive(Copy) pub struct Going { pub to: u64, pub until: u64 }
+pub fn space_now(going: Option<Going>, seen: u64, now: u64) -> u64 { if going is .Some(g) && now < g.until { g.to } else { seen } }
+
 /// Where a point of the window is on a picture that keeps its shape, in 65535ths. Nothing in the black bars.
 pub fn on_picture(x: f64, y: f64, w: f64, h: f64, picture: Size) -> Option<(u16, u16)> {
     let (fx, fy) = share(x, y, w, h, picture) ?? return .None
