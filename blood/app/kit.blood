@@ -178,6 +178,8 @@ pub extern service Kit {
     // Displays
     fn online_displays(max: u32, @ptr mut ids: [u32], mut count: u32) -> i32 = "CGGetOnlineDisplayList"
     fn is_builtin(id: u32) -> u32 = "CGDisplayIsBuiltin"
+    fn display_vendor(id: u32) -> u32 = "CGDisplayVendorNumber"
+    fn display_model(id: u32) -> u32 = "CGDisplayModelNumber"
     fn on_displays(f: std.ffi.CFn<fn(u32, u32, u64) -> ()>, ctx: u64) -> i32 = "CGDisplayRegisterReconfigurationCallback"
     @objc_class("NSScreen") fn screen_class() -> objc.ObjcClass
     @objc("screens") fn screens(c: objc.ObjcClass) -> Obj
