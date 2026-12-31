@@ -5,7 +5,7 @@ Package {
     entry: "app.main"
     deps: [Dep { name: "autopair" }, Dep { name: "objc", source: .Blood, allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["*"]
+        symbols: ["*", "@indirect"]
         macos: Link { frameworks: ["AppKit", "IOKit", "IOBluetooth", "Network", "ApplicationServices", "ScreenCaptureKit", "VideoToolbox", "CoreMedia", "CoreVideo", "AVFoundation", "QuartzCore", "ServiceManagement", "Security"] }
     }
 }

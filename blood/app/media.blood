@@ -6,7 +6,25 @@ namespace app
 pub fn moment(value: i64, scale: i32) -> Moment { Moment { value, scale, flags: 1, epoch: 0 } }
 pub const NO_MOMENT: Moment = Moment { value: 0, scale: 0, flags: 0, epoch: 0 }
 
+/// Functions Apple doesn't document, found while running: where macOS doesn't have one, only the Spaces are missing.
+pub extern service Private {
+    @indirect fn connection(f: u64) -> i32
+    /// Every display with its Spaces, in the order of Mission Control.
+    @indirect fn all_spaces(f: u64, connection: i32) -> Option<Obj>
+    /// A picture of a Space, also of one that isn't on the screen.
+    @indirect fn picture(f: u64, connection: i32, space: u64, options: u32) -> Option<Obj>
+}
+
 pub extern service Media {
+    fn find(library: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn image_width(i: Obj) -> u64 = "CGImageGetWidth"
+    fn image_height(i: Obj) -> u64 = "CGImageGetHeight"
+    fn colors() -> Obj = "CGColorSpaceCreateDeviceRGB"
+    fn canvas(data: u64, w: u64, h: u64, bits: u64, row: u64, colors: Obj, info: u32) -> Option<Obj> = "CGBitmapContextCreate"
+    fn smooth(c: Obj, quality: i32) = "CGContextSetInterpolationQuality"
+    fn draw(c: Obj, move r: objc.CgRect, image: Obj) = "CGContextDrawImage"
+    fn drawn(c: Obj) -> Option<Obj> = "CGBitmapContextCreateImage"
+    @objc("initWithCGImage:") fn bitmap_from(b: Obj, i: Obj) -> Obj
     fn protocol(name: std.ffi.CStr) -> Option<Obj> = "objc_getProtocol"
     fn add_protocol(c: objc.ObjcClass, p: Obj) -> bool = "class_addProtocol"
     fn method_frame(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Obj, i64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
@@ -85,6 +103,18 @@ pub extern service Media {
     @objc_class("CALayer") fn plain_layer_class() -> objc.ObjcClass
     @objc("setBorderWidth:") fn set_border(l: Obj, w: f64)
     @objc("setBorderColor:") fn set_border_color(l: Obj, c: Obj)
+    @objc_class("CAGradientLayer") fn gradient_class() -> objc.ObjcClass
+    @objc("setType:") fn set_gradient(l: Obj, kind: Obj)
+    @objc("setColors:") fn set_colors(l: Obj, colors: Obj)
+    @objc("setStartPoint:") fn set_middle(l: Obj, move p: objc.CgPoint)
+    @objc("setEndPoint:") fn set_reach(l: Obj, move p: objc.CgPoint)
+    @objc("setBackgroundColor:") fn set_layer_color(l: Obj, c: Obj)
+    @objc("setCornerRadius:") fn set_corners(l: Obj, r: f64)
+    @objc("setMasksToBounds:") fn set_clipped(l: Obj, yes: bool)
+    @objc("setOpacity:") fn set_opacity(l: Obj, o: f32)
+    @objc("setContents:") fn set_contents(l: Obj, image: Option<Obj>)
+    @objc("setContentsGravity:") fn set_contents_gravity(l: Obj, g: Obj)
+    @objc("removeFromSuperlayer") fn remove_layer(l: Obj)
     @objc("setShadowColor:") fn set_glow_color(l: Obj, c: Obj)
     @objc("setShadowOpacity:") fn set_glow(l: Obj, o: f32)
     @objc("setShadowRadius:") fn set_glow_radius(l: Obj, r: f64)
@@ -105,7 +135,12 @@ pub extern service Media {
     @objc("appearanceNamed:") fn appearance(c: objc.ObjcClass, name: Obj) -> Option<Obj>
     @objc("setAppearance:") fn set_appearance(w: Obj, a: Option<Obj>)
     @objc_class("NSButton") fn button_class() -> objc.ObjcClass
-    @objc("buttonWithTitle:target:action:") fn new_button(c: objc.ObjcClass, title: Obj, target: Obj, s: objc.ObjcSel) -> Obj
+    @objc("buttonWithImage:target:action:") fn new_button(c: objc.ObjcClass, image: Obj, target: Obj, s: objc.ObjcSel) -> Obj
+    @objc("setTextColor:") fn set_text_color(f: Obj, c: Obj)
+    @objc("setBordered:") fn set_bordered(b: Obj, yes: bool)
+    @objc("setContentTintColor:") fn set_tint(b: Obj, c: Obj)
+    @objc_class("NSImageView") fn image_view_class() -> objc.ObjcClass
+    @objc("imageViewWithImage:") fn image_view(c: objc.ObjcClass, i: Obj) -> Obj
     @objc("addSubview:") fn add_view(v: Obj, more: Obj)
     /// Top, left, bottom and right, which macOS returns just like the four numbers of a rectangle.
     @objc("safeAreaInsets") fn safe_area(s: Obj) -> objc.CgRect

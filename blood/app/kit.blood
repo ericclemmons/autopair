@@ -140,7 +140,7 @@ pub extern service Kit {
     @objc("fill") fn fill(p: Obj)
     @objc_class("NSColor") fn color_class() -> objc.ObjcClass
     @objc("colorWithWhite:alpha:") fn gray(c: objc.ObjcClass, white: f64, alpha: f64) -> Obj
-    @objc("systemGreenColor") fn green(c: objc.ObjcClass) -> Obj
+    @objc("colorWithSRGBRed:green:blue:alpha:") fn rgb(c: objc.ObjcClass, r: f64, g: f64, b: f64, alpha: f64) -> Obj
     @objc("CGColor") fn cg_color(c: Obj) -> Obj
     @objc("controlAccentColor") fn accent(c: objc.ObjcClass) -> Obj
     @objc("labelColor") fn label_color(c: objc.ObjcClass) -> Obj

@@ -73,9 +73,10 @@ full-screen Space. It can be shut, as long as it's awake and on the same network
 2. On the Mac you sit at, choose **Peek at …**. Swipe, or press Control and an arrow key, to
    go back and forth. **Stop Peeking at …** ends it, on either Mac.
 
-A dark frame with a green line goes around the other Mac's screen. It names the Mac, and
-has a **Disconnect** button. The other Mac's screen takes on the size of the screen you
-look at it on, less the frame.
+The other Mac's screen sits on a soft red background, with its name at the top left and a
+× to disconnect at the top right. Between them are its Spaces. Move the pointer up there
+and they grow, and a click goes to one. The other Mac's screen takes on the size of the
+screen you look at it on, less the background.
 
 A modifier key held by itself stays on the Mac you sit at, so push-to-talk listens there
 only. It goes to the other Mac with the first key or click you hold it for.

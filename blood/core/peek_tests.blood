@@ -10,6 +10,9 @@ test "everything said while peeking arrives as it was" {
         .Key { code: 124, down: true, flags: 0xA40101 }
         .LetGo, .StartOver
         .Copied { text: "Grüße" }
+        .Spaces { current: 1, pictures: [[1u8, 2], [], [3u8]] }
+        .Spaces { current: 0, pictures: [] }
+        .ShowSpaces, .GoTo { space: 2 }
     ]
     for p in all {
         let f = p.frame()
@@ -18,7 +21,7 @@ test "everything said while peeking arrives as it was" {
     }
 }
 test "nonsense is not a message" {
-    let bad: Vec<Vec<u8>> = [[], [0u8], [99u8], [1u8, 0, 0], [1u8, 0, 0, 1, 0, 0, 0, 1, 0, 255, 255, 255, 255], [3u8, 9, 0, 0, 0, 0, 0, 0], [5u8, 1], [8u8, 255]]
+    let bad: Vec<Vec<u8>> = [[], [0u8], [99u8], [1u8, 0, 0], [1u8, 0, 0, 1, 0, 0, 0, 1, 0, 255, 255, 255, 255], [3u8, 9, 0, 0, 0, 0, 0, 0], [5u8, 1], [8u8, 255], [9u8], [9u8, 0, 0, 0], [9u8, 0, 0, 0, 0, 5, 1], [11u8]]
     for b in bad { assert Peeked.read(b).is_none() }
     assert peek_length([0u8, 0, 0, 0]).is_none()
     assert peek_length([255u8, 0, 0, 0]).is_none()
@@ -42,6 +45,20 @@ test "the black bars aren't on the picture" {
     assert near_picture(1020.0, 990.0, 1000.0, 1000.0, wide) == .Some((65535u16, 65535u16))
     assert on_picture(0.0, 250.0, 1000.0, 1000.0, wide) == .Some((0u16, 0u16))
     assert on_picture(1000.0, 750.0, 1000.0, 1000.0, wide) == .Some((65535u16, 65535u16))
+}
+test "the Spaces sit in the middle, and never on the name" {
+    for big in [false, true] {
+        for n in [1u64, 3, 16] {
+            let all = tiles(n, 1800.0, 220.0, 2.4, big)
+            assert all.len() == n
+            assert all[0].x >= 219.9
+            assert std.f64.abs(all[0].x - (1800.0 - all[n - 1].x - all[n - 1].w)) < 0.01
+        }
+    }
+    assert tiles(0, 1800.0, 220.0, 2.4, true).is_empty()
+    let t = tiles(3, 3440.0, 220.0, 2.4, true)[1]
+    assert t.has(1720.0, 60.0)
+    assert !t.has(1720.0, 160.0)
 }
 test "each peek has a key of its own, and both Macs come to the same" {
     let a = Trusted { id: "A", name: "A", secret: [1u8, 2, 3] }
