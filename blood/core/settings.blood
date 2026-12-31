@@ -8,11 +8,13 @@ namespace autopair
     pub hardware: Option<Hardware>
     pub devices: Vec<Saved>
     pub trusted: Vec<Trusted>
+    /// Whether trusted Macs may see this Mac's screen and type on it. Off until somebody turns it on.
+    @std.Json(omit_empty) pub peek: Option<bool>
     /// Pretend mode only: which devices this pretend Mac has a pairing with.
     pub pretend_paired: Vec<str>
 }
 pub fn Settings.new(id: str) -> Settings {
-    Settings { id: id.clone(), trigger: .ExternalDisplay, hardware: .None, devices: [], trusted: [], pretend_paired: [] }
+    Settings { id: id.clone(), trigger: .ExternalDisplay, hardware: .None, devices: [], trusted: [], peek: .None, pretend_paired: [] }
 }
 
 /// The preferences of AutoPair 1. It kept lists and records as JSON.
@@ -46,7 +48,7 @@ pub fn V1.settings(v: V1) -> Settings {
         if unb64(t.secret) is .Some(secret) { trusted.push(Trusted { id: t.id.clone(), name: t.name.clone(), secret: secret.clone() }) }
     }
     Settings {
-        id: v.id.clone(), devices, hardware, trusted, pretend_paired: []
+        id: v.id.clone(), devices, hardware, trusted, peek: .None, pretend_paired: []
         trigger: if v.trigger == "connectedHardware" { .ConnectedHardware } else { .ExternalDisplay }
     }
 }

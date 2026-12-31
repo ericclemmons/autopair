@@ -240,7 +240,7 @@ pub extern service Kit {
 }
 
 /// Everything a callback from macOS may use.
-pub bundle Os = { Kit, Blue, Calls, objc.Runtime, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live }
+pub bundle Os = { Kit, Blue, Calls, Media, objc.Runtime, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live }
 
 pub fn ns(s: str) -> Obj needs { Os } {
     provide { std.mem.Arena } { Kit.string(Kit.string_class(), std.ffi.CStr.from_str(s) ?? c"?") }

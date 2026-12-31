@@ -1,6 +1,7 @@
 /// AutoPair: hands a keyboard, mouse or trackpad to the Mac that has the display or the dock.
 ///   --pretend           made-up displays, docks and devices. Touches nothing real
 ///   --folder, --profile where a pretend Mac keeps its things, and which one it is
+///   --screen, --hands   while pretending, peeking shows the real screen, or really types and clicks. Never both, and a real window: they'd echo
 ///   --quiet             alerts only go to the diagnostics
 ///   --look              prints what the app would see on this Mac, and leaves
 namespace app
@@ -23,7 +24,7 @@ pub fn main() {
         let nw = provide { std.Unsafe } { Nw { off: Kit.nw_off().read(), default: Kit.nw_default().read(), message: Kit.nw_message().read() } }
         let icon = Kit.keep(Kit.status_item(Kit.bar(Kit.bar_class()), -1.0))
         let me = Kit.new(delegate_class())
-        let h = std.hot.box_new<App>(App.new(root, option(args, "--profile") ?? "Main", title, real, args.contains("--quiet"), me, icon, nw))
+        let h = std.hot.box_new<App>(App.new(root, option(args, "--profile") ?? "Main", title, real, args.contains("--quiet"), args.contains("--screen"), args.contains("--hands"), me, icon, nw))
         mark(me, h)
         let menu = Kit.new(Kit.menu_class())
         Kit.set_delegate(menu, .Some(me))
@@ -69,7 +70,7 @@ priv fn quit_others() -> Vec<i32> needs { Os } {
 }
 
 /// The app as its settings left it.
-priv fn App.new(root: str, profile: str, title: str, real: bool, quiet: bool, delegate: Obj, icon: Obj, nw: Nw) -> App needs { Os } {
+priv fn App.new(root: str, profile: str, title: str, real: bool, quiet: bool, screen: bool, hands: bool, delegate: Obj, icon: Obj, nw: Nw) -> App needs { Os } {
     let folder = if real { root.clone() } else { "$root/$profile" }
     let folders: Vec<str> = [root.clone()]
     if !real { folders.push(folder.clone()); folders.push("$root/pretend devices") }
@@ -89,7 +90,7 @@ priv fn App.new(root: str, profile: str, title: str, real: bool, quiet: bool, de
         hardware: s.hardware.clone(), saved: s.devices.clone()
         pretend: Pretend { display: false, dock: false, power: .Some(true), paired: s.pretend_paired.clone(), deeds: [] }
         displays: external_displays(), attached: attached_hardware(), looks_until: 0
-        net: Net.new(), opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0
+        net: Net.new(), peek: Peek { real: real || screen, hands: real || hands, ..Peek.new(s.peek ?? false) }, opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0
     }
     if !real { a.set_desk() }
     a

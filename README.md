@@ -55,6 +55,35 @@ curl -fL https://github.com/ericclemmons/autopair/releases/download/v1.2.40/Auto
    - **Connected Hardware** — select a currently attached USB/Thunderbolt device.
 6. Attach the chosen display or hardware to the Mac that should own the devices.
 
+## Peek at the other Mac
+
+Leave the display, keyboard and trackpad where they are, and use the other Mac in a
+full-screen Space. It can be shut, as long as it's awake and on the same network.
+
+1. On the Mac to look at, choose **Trusted Computers → Let Trusted Computers Peek at This
+   Mac**. It's off until you do. Allow AutoPair under **Screen & System Audio Recording**
+   and **Accessibility** when macOS asks, and open AutoPair again. The Mac you sit at needs
+   neither.
+2. On the Mac you sit at, choose **Peek at …**. Swipe, or press Control and an arrow key, to
+   go back and forth. **Stop Peeking at …** ends it, on either Mac.
+
+| Keys | Do |
+|---|---|
+| Control-← and → | Move between Spaces of the Mac you sit at |
+| Control-Option-← and → | Move between Spaces of the other Mac |
+| Control-Option-↑ | Mission Control of the other Mac |
+| Command-Tab, Command-Space | Stay with the Mac you sit at |
+
+Copied text goes both ways, except what a password manager marks as concealed. A Mac without
+a monitor gets a virtual display of your screen's size while you look, and its own screen
+shows the same. Pictures and keys travel over TLS, under a new key for each peek that is made
+from the secret the two Macs got when they were paired.
+
+A shut Mac without a monitor falls asleep, and AutoPair doesn't prevent that yet:
+`sudo pmset -a disablesleep 1` does, also on battery.
+
+## If a device was asleep
+
 If a device was asleep during a handoff, wake it and choose **Retry Handoff**.
 
 ## How handoff works
@@ -124,7 +153,8 @@ AutoPair instances can be discovered for setup but cannot release devices.
   suitable for a directly distributed/notarized app, but not for the Mac App Store,
   and a future macOS release could change it.
 - Bonjour discovery triggers macOS's Local Network permission prompt. Bluetooth
-  permission is also required. Neither Accessibility nor Full Disk Access is needed.
+  permission is also required. Only a Mac that lets others peek needs Screen Recording and
+  Accessibility.
 - The six-digit code is intended for quick, in-person pairing. Generate it only while
   both Macs are present and cancel the code window when setup is finished.
 

@@ -19,6 +19,10 @@ pub extern service Calls {
     @c_symbol("ap_displays") fn displays() -> std.ffi.CFn<fn(u32, u32, u64) -> ()>
     @c_symbol("ap_hardware") fn hardware() -> std.ffi.CFn<fn(u64, u32) -> ()>
     @c_symbol("ap_power") fn power() -> std.ffi.CFn<fn(u64, u32, u32, i64) -> ()>
+    @c_symbol("ap_frame") fn frame() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Obj, i64) -> ()>
+    @c_symbol("ap_stream_ended") fn stream_ended() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Option<Obj>) -> ()>
+    @c_symbol("ap_window_closed") fn window_closed() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_window_behind") fn window_behind() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_listen") fn listen() -> std.ffi.CFn<fn(u64) -> ()>
     fn method0(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
 }
@@ -41,7 +45,12 @@ pub fn make_classes() needs { Os } {
         && Kit.method_i(c, sel(c"devicePairingUserConfirmationRequest:numericValue:"), Calls.pair_confirm(), c"v@:@I")
         && Kit.method(c, sel(c"devicePairingPINCodeRequest:"), Calls.pair_pin(), one)
         && Kit.method_i(c, sel(c"devicePairingFinished:error:"), Calls.pair_ended(), int)
+        && Media.method_frame(c, sel(c"stream:didOutputSampleBuffer:ofType:"), Calls.frame(), c"v@:@^vq")
+        && Kit.method2(c, sel(c"stream:didStopWithError:"), Calls.stream_ended(), two)
+        && Kit.method(c, sel(c"windowWillClose:"), Calls.window_closed(), one)
+        && Kit.method(c, sel(c"windowDidResignKey:"), Calls.window_behind(), one)
     assert ok
+    for p in [c"SCStreamOutput", c"SCStreamDelegate", c"NSWindowDelegate"] { if Media.protocol(p) is .Some(x) { let _ = Media.add_protocol(c, x) } }
     Kit.register_class(c)
     let row = Kit.new_class(Kit.view_class(), c"AutoPairRow", 0)
     let drawn = Calls.method0(row, sel(c"drawRect:"), Calls.row(), c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}") && Kit.method(row, sel(c"mouseUp:"), Calls.row_up(), one)
@@ -125,6 +134,7 @@ pub fn fill(h: u64, menu: Obj) needs { Os } {
     Kit.add_item(menu, folder("Ownership Trigger", trigger_menu(h)))
     Kit.add_item(menu, folder("Trusted Computers", computers_menu(h)))
     if !saved.is_empty() { Kit.add_item(menu, item("Retry Handoff", "retry", h)) }
+    peek_items(h, menu)
     line(menu)
     if !is_real(h) {
         let m = new_menu()
@@ -186,12 +196,30 @@ priv fn computers_menu(h: u64) -> Obj needs { Os } {
         Kit.add_item(m, tick(folder(t.name, inside), true))
     }
     line(m)
+    let open = with<bool>(h) { mut a => a.peek.allowed }
+    Kit.add_item(m, tick(item("Let Trusted Computers Peek at This Mac", if open { "peeking:off" } else { "peeking:on" }, h), open))
+    line(m)
     let add = new_menu()
     if found.is_empty() { Kit.add_item(add, item("No unpaired Macs found", "", h)) }
     for f in found { Kit.add_item(add, item(f.name, "ask-code:${f.id}", h)) }
     Kit.add_item(m, folder("Pair Another Mac", add))
     Kit.add_item(m, item("Show Pairing Code…", "code", h))
     m
+}
+
+/// "Peek at Work", for each Mac we trust, and a way to end it from either side.
+priv fn peek_items(h: u64, menu: Obj) needs { Os } {
+    let (hosting, viewing, macs) = with<(Option<str>, Option<str>, Vec<(str, str, bool)>)>(h) { mut a =>
+        let macs = [(t.id.clone(), t.name.clone(), a.net.found.any({ f => f.id == t.id })) for t in a.trust.trusted]
+        (a.peek.guest(), a.peek.viewed(), macs)
+    }
+    if hosting.is_none() && macs.is_empty() { return }
+    line(menu)
+    if hosting is .Some(who) { Kit.add_item(menu, item("Stop $who Peeking at This Mac", "peek-stop", h)) }
+    for (id, name, there) in macs {
+        if viewing == .Some(id.clone()) { Kit.add_item(menu, item("Stop Peeking at $name", "peek-leave", h)) }
+        else { Kit.add_item(menu, item(if there { "Peek at $name" } else { "Peek at $name — Not Reachable" }, if there { "peek:$id" } else { "" }, h)) }
+    }
 }
 
 /// The whole menu as text, for looking at it from outside.
@@ -324,6 +352,10 @@ pub fn run(h: u64, command: str) needs { Os } {
         "code" => show_code(h)
         "ask-code" => ask_code(h, what)
         "pair" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { pair_mac(h, p[0], p[1]) } }
+        "peek" => peek_at(h, what)
+        "peek-stop" => stop_hosting(h, "stopped from the menu")
+        "peek-leave" => stop_viewing(h, "stopped from the menu")
+        "peeking" => allow_peeking(h, what == "on")
         "diagnostics" => ask_all(h, .Diagnostics, [])
         "quit" => Kit.terminate(Kit.app(Kit.app_class()), .None)
         _ => if !is_real(h) { pretend(h, parts[0], what) }
@@ -354,6 +386,8 @@ priv fn pretend(h: u64, lever: str, to: str) needs { Os } {
         "show-code" => { let code = new_code(h); log(h, "code $code") }
         "menu" => { let m = new_menu(); fill(h, m); log(h, "menu\n${outline(m, 0)}") }
         "row" => picture(h, to)
+        "point" => pretend_point(h, std.text.parse_u64(to) ?? 0, std.text.parse_u64(to) ?? 0)
+        "press" => pretend_press(h, std.text.parse_u64(to) ?? 0)
         _ => log(h, "I don't know '$lever'")
     }
 }
@@ -385,7 +419,7 @@ priv fn alert(title: str, message: str, buttons: Vec<str>, more: Option<Obj>) ->
     Kit.run_modal(a) == 1000
 }
 /// From a network callback: an alert there would hold up the network until it's closed.
-priv fn say(h: u64, title: str, message: str) needs { Os } {
+pub fn say(h: u64, title: str, message: str) needs { Os } {
     log(h, "$title: $message")
     if (with<bool>(h) { mut a => a.quiet }) { return }
     Kit.soon(with<Obj>(h) { mut a => a.delegate }, sel(c"say:"), .Some(ns("$title\n$message")), 0.0)

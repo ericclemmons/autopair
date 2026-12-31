@@ -4,8 +4,8 @@ The menu-bar app, all of it in [Blood](https://github.com/anomalyco/blood) 0.0.2
 
 | Folder | What's in it |
 |---|---|
-| `core/` | Every decision: `mac.blood` who gets the devices and when, `radio.blood` how a device is connected, paired and let go, `peer.blood` what trusted Macs say to each other, `settings.blood` what is remembered and what comes over from version 1, `words.blood` the menu's words. No clock, no I/O. |
-| `app/` | macOS around it: AppKit menu, CoreGraphics and IOKit watchers, IOBluetooth, Network.framework. No C or Swift. |
+| `core/` | Every decision: `mac.blood` who gets the devices and when, `radio.blood` how a device is connected, paired and let go, `peer.blood` what trusted Macs say to each other, `settings.blood` what is remembered and what comes over from version 1, `peek.blood` what is said while one Mac peeks at another, `words.blood` the menu's words. No clock, no I/O. |
+| `app/` | macOS around it: AppKit menu, CoreGraphics and IOKit watchers, IOBluetooth, Network.framework, and for peeking ScreenCaptureKit and VideoToolbox (`peek.blood`, `media.blood`). No C or Swift. |
 | `scenes/` | What must come of it. `rules.blood` are the rules, `scenes_tests.blood` the scenes, `orders_tests.blood` plays everything that can happen in random orders. `world.blood` is a keyboard, a network and two Macs that run the real `core`. |
 
 ```sh

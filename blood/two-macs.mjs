@@ -2,7 +2,7 @@
 // No Bluetooth is touched, and Eric's settings aren't either: everything is in a temporary folder.
 // This runs the bare binary, which may use the network as the terminal may; the .app has to be allowed by hand first.
 import { spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -16,7 +16,9 @@ class Mac {
   stop() { this.process?.kill("SIGKILL") }
   async tell(...lines) {
     while (existsSync(join(this.dir, "tell"))) await sleep(20)
-    writeFileSync(join(this.dir, "tell"), lines.join("\n"))
+    // In one go, or the app may read it half-written.
+    writeFileSync(join(this.dir, "tell.new"), lines.join("\n"))
+    renameSync(join(this.dir, "tell.new"), join(this.dir, "tell"))
     while (existsSync(join(this.dir, "tell"))) await sleep(20)
   }
   get log() { try { return readFileSync(join(this.dir, "diagnostics.log"), "utf8") } catch { return "" } }
@@ -141,6 +143,27 @@ async function docking({ a, b, has, until, stays }) {
   await until("A leaves its dock, and B gets the keyboard", () => has() === "B" && b.status === "Devices connected", 50)
 }
 
-const all = { pairing, docking, moving, refusing, sleeping, alone }
+async function peeking({ a, b, until, stays }) {
+  await a.tell(`peek:${b.settings.id}`)
+  await until("B hasn't allowed it, and A says how to", () => b.log.includes("isn't allowed here") && a.log.includes("Let Trusted Computers Peek"))
+  await b.tell("peeking:on")
+  await a.tell(`peek:${b.settings.id}`)
+  await until("A sees B's pictures", () => /peek: looking at B/.test(a.log) && b.log.includes("is looking"))
+  await a.tell("press:124")
+  await until("Control, Option and → arrives as Control and →", () => b.log.includes(`peek: key 124 down ${0xA40101}`) || b.log.includes(`peek: key 124 down ${0xA40121}`))
+  await stays("the pictures keep coming", () => !/stopped looking/.test(a.log + b.log), 3)
+  await a.tell("menu")
+  await until("A's menu can stop it", () => a.log.includes("Stop Peeking at B"))
+  await a.tell("peek-leave")
+  await until("A stops, and B notices", () => /stopped looking after \d+/.test(b.log))
+  const shown = Number(a.log.match(/after (\d+) pictures/)[1])
+  if (shown < 20) throw new Error(`only ${shown} pictures arrived`)
+  await a.tell(`peek:${b.settings.id}`)
+  await until("A looks again", () => a.log.split("peek: looking at B").length === 3)
+  await b.tell("peeking:off")
+  await until("B doesn't allow it any more, and A's window goes", () => a.log.split("stopped looking at").length === 3)
+}
+
+const all = { peeking, pairing, docking, moving, refusing, sleeping, alone }
 const picked = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(all)
 await Promise.all(picked.map((name) => play(name, all[name])))
