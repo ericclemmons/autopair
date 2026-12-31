@@ -52,13 +52,14 @@ curl -fL https://github.com/ericclemmons/autopair/releases/download/v1.2.40/Auto
 ## Set up both Macs
 
 1. Pair the keyboard, mouse, or trackpad normally with each Mac at least once.
-2. Open AutoPair and select the same devices on each Mac.
-3. On one Mac, choose **Trusted Computers → Show Pairing Code…**.
-4. On the other, choose **Trusted Computers → Pair Another Mac**, select the first
-   Mac, and enter its temporary six-digit code.
-5. Open **Ownership Trigger** and choose one of:
-   - **External Display** — preserves AutoPair's original behavior.
-   - **Connected Hardware** — select a currently attached USB/Thunderbolt device.
+2. Open AutoPair and select the same devices on each Mac, in **Settings → Devices That
+   Move Between Macs**.
+3. On one Mac, choose **Settings → Add a Mac → Show a Code on This Mac…**.
+4. On the other, choose **Settings → Add a Mac**, select the first Mac, and enter its
+   temporary six-digit code.
+5. Open **Settings → They Go to the Mac With** and choose one of:
+   - **An External Display** — preserves AutoPair's original behavior.
+   - **A Dock or Other Hardware** — select a currently attached USB/Thunderbolt device.
 6. Attach the chosen display or hardware to the Mac that should own the devices.
 
 ## Peek at the other Mac
@@ -66,12 +67,18 @@ curl -fL https://github.com/ericclemmons/autopair/releases/download/v1.2.40/Auto
 Leave the display, keyboard and trackpad where they are, and use the other Mac in a
 full-screen Space. It can be shut, as long as it's awake and on the same network.
 
-1. On the Mac to look at, choose **Trusted Computers → Let Trusted Computers Peek at This
-   Mac**. It's off until you do. Allow AutoPair under **Screen & System Audio Recording**
+1. On the Mac to look at, choose **Settings → Let My Other Macs Peek at This One**. It's
+   off until you do. Allow AutoPair under **Screen & System Audio Recording**
    and **Accessibility** when macOS asks, and open AutoPair again. The Mac you sit at needs
    neither.
-2. On the Mac you sit at, choose **Peek at …**. Swipe, or press Control and an arrow key, to
-   go back and forth. **Stop Peeking at …** ends it, on either Mac.
+2. On the Mac you sit at, choose **Peek at Its Screen** below the other Mac's name. Swipe, or
+   press Control and an arrow key, to go back and forth. **Stop Peeking at …** ends it, on
+   either Mac.
+
+**Peek at One Window** lists the other Mac's windows and opens the one you pick in an
+ordinary window here, with a thin red frame. Resize it, and the window there gets the same
+size. For as long as you look, that window is on a display of its own that nobody sees on the
+other Mac, below a menu bar of its own. Then it goes back to where it was.
 
 The other Mac's screen sits on a soft red background, with its name at the top left and a
 × to disconnect at the top right. Between them are its Spaces. Point at them
@@ -96,9 +103,27 @@ from the secret the two Macs got when they were paired.
 A shut Mac without a monitor falls asleep, and AutoPair doesn't prevent that yet:
 `sudo pmset -a disablesleep 1` does, also on battery.
 
+## From the command line
+
+Homebrew also installs `autopair`, for scripts and agents. It talks to the AutoPair that runs
+on this Mac, over a socket only you can open, and needs no permissions of its own.
+
+```sh
+autopair windows                            # number, app and title of the other Mac's windows
+autopair peek --window "T3 Code" --hidden   # look at one, without showing it here
+autopair screenshot                         # prints the path of a PNG
+autopair click 720 450                      # in pixels of that PNG
+autopair type "hello" && autopair key return
+autopair leave
+```
+
+`autopair help` has the rest. The other Mac has to let its trusted Macs peek, as above.
+Without `--hidden` it opens here as from the menu, and the same commands work on it. One Mac
+can be looked at at a time. The other Mac has one pointer, so don't use it there meanwhile.
+
 ## If a device was asleep
 
-If a device was asleep during a handoff, wake it and choose **Retry Handoff**.
+If a device was asleep during a handoff, wake it and choose **Connect Devices Again**.
 
 ## How handoff works
 
@@ -160,7 +185,7 @@ AutoPair instances can be discovered for setup but cannot release devices.
 - Legacy saved addresses whose Bluetooth metadata is no longer available appear as
   **Unknown Saved Device** so they can be removed instead of silently participating
   in handoffs.
-- Choose **Collect Diagnostics from All Macs…** after a failed handoff to copy AutoPair's
+- Choose **Settings → Copy Diagnostics From All Macs** after a failed handoff to copy AutoPair's
   recent trigger, sleep, release, and acquisition timelines from this Mac and every
   reachable trusted Mac. Sleeping, offline, and older peers are marked unavailable.
 - AutoPair uses IOBluetooth's private `remove` selector to release a pairing. This is

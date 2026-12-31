@@ -3,6 +3,7 @@
 ///   --folder, --profile where a pretend Mac keeps its things, and which one it is
 ///   --screen, --hands   while pretending, peeking shows the real screen, or really types and clicks. Never both, and a real window: they'd echo
 ///   --quiet             alerts only go to the diagnostics
+/// As `autopair`, or with `cli` first, it's the command line for the AutoPair that runs: see `cli.blood`.
 ///   --look              prints what the app would see on this Mac, and leaves
 namespace app
 
@@ -11,6 +12,7 @@ pub fn main() {
         let args: Vec<str> = []
         let list = Kit.arguments(Kit.process(Kit.process_class()))
         for i in 0u64..Kit.count(list) { args.push(text(.Some(Kit.at(list, i)))) }
+        if asked_as_command(args) is .Some(words) { ask_the_app(words); return }
         if args.contains("--look") { look_around(); return }
         if !args.contains("--pretend") && !args.contains("--at-login") && handed_to_macos() { return }
         let real = !args.contains("--pretend")
@@ -38,6 +40,7 @@ pub fn main() {
         if real { catch_last_words(h, root); watch_bluetooth(h) } else { listen(h) }
         save(h)
         start_net(h)
+        open_socket(h)
         tell(h, .Started)
         Kit.run(app)
     }
@@ -114,7 +117,7 @@ priv fn App.new(root: str, profile: str, title: str, real: bool, quiet: bool, sc
         hardware: s.hardware.clone(), saved: s.devices.clone()
         pretend: Pretend { display: false, dock: false, power: .Some(true), paired: s.pretend_paired.clone(), deeds: [] }
         displays: external_displays(), attached: attached_hardware(), looks_until: 0
-        net: Net.new(), peek: Peek { real: real || screen, hands: real || hands, ..Peek.new(s.peek ?? false) }, opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0, crashed: false
+        net: Net.new(), peek: Peek { real: real || screen, hands: real || hands, ..Peek.new(s.peek ?? false) }, opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0, crashed: false, callers: []
     }
     if !real { a.set_desk() }
     a

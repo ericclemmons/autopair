@@ -1,7 +1,7 @@
 // Pairs of copies of the real app on this Mac, each with its own pretend display and radio, talking over real Bonjour and TCP.
 // No Bluetooth is touched, and Eric's settings aren't either: everything is in a temporary folder.
 // This runs the bare binary, which may use the network as the terminal may; the .app has to be allowed by hand first.
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -21,6 +21,8 @@ class Mac {
     renameSync(join(this.dir, "tell.new"), join(this.dir, "tell"))
     while (existsSync(join(this.dir, "tell"))) await sleep(20)
   }
+  /** What an agent types. Gives back what's printed, and whether it worked. */
+  cli(...words) { return new Promise((r) => execFile(app, ["cli", "--folder", this.dir, ...words], (e, out, err) => r({ ok: !e, said: (out + err).trim() }))) }
   get log() { try { return readFileSync(join(this.dir, "diagnostics.log"), "utf8") } catch { return "" } }
   get settings() { return JSON.parse(readFileSync(join(this.dir, "settings.json"), "utf8")) }
   get status() { return this.log.match(/status: .*/g)?.at(-1)?.replace(/.*\(pretending\): /, "") }
@@ -147,7 +149,7 @@ async function docking({ a, b, has, until, stays }) {
 
 async function peeking({ a, b, until, stays }) {
   await a.tell(`peek:${b.settings.id}`)
-  await until("B hasn't allowed it, and A says how to", () => b.log.includes("isn't allowed here") && a.log.includes("Let Trusted Computers Peek"))
+  await until("B hasn't allowed it, and A says how to", () => b.log.includes("isn't allowed here") && a.log.includes("Let My Other Macs Peek at This One"))
   await b.tell("peeking:on")
   await a.tell(`peek:${b.settings.id}`)
   await until("A sees B's pictures", () => /peek: looking at B/.test(a.log) && b.log.includes("is looking"))
@@ -165,14 +167,51 @@ async function peeking({ a, b, until, stays }) {
   if (shown < 20) throw new Error(`only ${shown} pictures arrived`)
   await a.tell(`peek:${b.settings.id}`)
   await until("A looks again", () => a.log.split("peek: looking at B").length === 3)
-  await a.tell(`window:${b.settings.id}`)
-  await until("A sees which windows B has", () => a.log.includes("1 windows there"))
-  await a.tell("pick:7")
-  await until("A picks one, and B's pictures come", () => b.log.includes("they want window 7") && a.log.split("peek: looking at B").length === 4)
+  await a.tell("menu")
+  await sleep(1000)
+  await a.tell(`window:${b.settings.id}:7`)
+  await until("A opens one of B's windows", () => b.log.includes("they want window 7") && a.log.split("peek: looking at B").length === 4)
+  await a.tell("peek-leave")
   await b.tell("peeking:off")
   await until("B doesn't allow it any more, and A's window goes", () => a.log.split("stopped looking at").length === 4)
 }
 
-const all = { peeking, pairing, docking, moving, refusing, sleeping, alone }
+/** The same, from the command line. */
+async function commands({ a, b, until }) {
+  const says = async (what, words, ok, works = true) => {
+    const { ok: worked, said } = await a.cli(...words)
+    if (worked !== works || !ok(said)) throw new Error(`${what}: autopair ${words.join(" ")} said (${worked}) ${said}`)
+    await until(what, () => true)
+    return said
+  }
+  await says("help needs no app", ["help"], (s) => s.includes("autopair screenshot"))
+  await says("nonsense is refused", ["dance"], (s) => s.includes("autopair help"), false)
+  await says("status names both", ["status"], (s) => /This Mac: A.*Other Mac: B.*, reachable/s.test(s))
+  await says("B hasn't allowed it, for windows", ["windows"], (s) => s.includes("Let My Other Macs"), false)
+  await says("nor for its screen", ["peek", "--hidden"], (s) => s.includes("Let My Other Macs"), false)
+  await b.tell("peeking:on")
+  await says("A lists B's windows", ["windows", "b,"], (s) => s === "7\tPretend App\tPretend Window")
+  if (b.log.includes("Pretend Window")) throw new Error("window titles are in the diagnostics")
+  await says("nothing to click yet", ["click", "1", "1"], (s) => s.includes("autopair peek"), false)
+  await says("a window that isn't there", ["peek", "--window", "nope", "--hidden"], (s) => s.includes("No window"), false)
+  await says("A peeks at a window by its name, hidden", ["peek", "--window", "pretend win", "--hidden"], (s) => s.includes("1440x900"))
+  if (!b.log.includes("they want window 7")) throw new Error("B showed something else")
+  await says("one at a time", ["peek"], (s) => s.includes("autopair leave"), false)
+  const file = join(a.dir, "shot.png")
+  await says("a screenshot", ["screenshot", file], (s) => s === file)
+  const png = readFileSync(file)
+  if (png.toString("latin1", 1, 4) !== "PNG" || png.readUInt32BE(16) !== 1440 || png.readUInt32BE(20) !== 900) throw new Error("that's no 1440x900 PNG")
+  await says("outside of it", ["click", "1440", "10"], (s) => s.includes("1439"), false)
+  await says("a click", ["click", "720", "450", "--hold", "cmd"], () => true)
+  await says("words", ["type", "Grüße --hidden 👋"], () => true)
+  await says("a key", ["key", "cmd+t"], () => true)
+  await says("a drag", ["drag", "10", "10", "300", "300"], () => true)
+  await says("a scroll", ["scroll", "300", "300", "-5"], () => true)
+  await until("B hears the words and the key", () => b.log.includes("they typed Grüße --hidden 👋") && b.log.includes("peek: key 17 down") && b.log.includes("peek: key 55 up 0"))
+  await says("A leaves", ["leave"], () => true)
+  await until("B notices", () => /stopped looking after \d+/.test(b.log))
+}
+
+const all = { peeking, commands, pairing, docking, moving, refusing, sleeping, alone }
 const picked = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(all)
 await Promise.all(picked.map((name) => play(name, all[name])))

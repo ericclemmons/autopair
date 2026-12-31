@@ -87,6 +87,21 @@ pub fn Trust.believes(mut t: Trust, m: Message, action: str, now: i64) -> bool {
     true
 }
 
+// ── Words nobody else on the network should read ────────────────────────────
+
+/// Under a key of its own: `nonce` is the message's, and new each time.
+pub fn Trusted.seal(t: Trusted, nonce: str, words: str) -> Option<str> {
+    let sealed = std.bytes.Bytes.new()
+    try { std.crypto.aes_gcm_seal(t.words_key(nonce), [0u8; 12], std.bytes.of_str(""), std.bytes.of_str(words), mut sealed)? } catch { std.crypto.AeadError.BadTag | std.crypto.AeadError.InvalidKeyLength | std.crypto.AeadError.InvalidNonceLength | std.crypto.AeadError.InputTooLong => return .None }
+    .Some(b64(sealed.view_of()))
+}
+pub fn Trusted.unseal(t: Trusted, nonce: str, sealed: str) -> Option<str> {
+    let words = std.bytes.Bytes.new()
+    try { std.crypto.aes_gcm_open(t.words_key(nonce), [0u8; 12], std.bytes.of_str(""), unb64(sealed) ?? return .None, mut words)? } catch { std.crypto.AeadError.BadTag | std.crypto.AeadError.InvalidKeyLength | std.crypto.AeadError.InvalidNonceLength | std.crypto.AeadError.InputTooLong => return .None }
+    .Some(std.text.from_utf8_slice(words.view_of()) ?? return .None)
+}
+priv fn Trusted.words_key(t: Trusted, nonce: str) -> [u8; 32] { std.crypto.hmac_sha256(t.secret, std.bytes.of_str("AutoPair words|$nonce")) }
+
 // ── Pairing two Macs ────────────────────────────────────────────────────────
 
 /// Six digits to read off this screen and type on the other Mac.

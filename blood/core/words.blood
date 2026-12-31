@@ -89,3 +89,11 @@ pub fn choices(all: Vec<Hardware>) -> Vec<Hardware> {
     out.sort_by({ (a: Hardware, b: Hardware) -> Ordering => std.text.lower(a.title()).cmp(std.text.lower(b.title())) })
     out
 }
+
+/// No longer than `most` bytes, without cutting a letter in two.
+pub fn shortened(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let at = most
+    while !s.is_char_boundary(at) { at -= 1 }
+    "${s[0..at]}…"
+}

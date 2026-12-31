@@ -85,7 +85,7 @@ pub fn show_status(h: u64) needs { Os } {
 
 // ── The menu ────────────────────────────────────────────────────────────────
 
-@c_fn("ap_menu") pub fn menu_cb(this: Obj, cmd: objc.ObjcSel, menu: Obj) { provide { Os } { fill(home_of(this), menu) } }
+@c_fn("ap_menu") pub fn menu_cb(this: Obj, cmd: objc.ObjcSel, menu: Obj) { provide { Os } { if Kit.menu_above(menu).is_none() { fill(home_of(this), menu) } } }
 
 priv struct Row { address: str }
 priv fn item(title: str, command: str, h: u64) -> Obj needs { Os } {
@@ -120,48 +120,76 @@ pub fn App.refresh_saved(mut a: App) -> bool needs { Os } {
     changed
 }
 
+/// What's done every day comes first: looking at another Mac. What is set up once is in Settings.
 pub fn fill(h: u64, menu: Obj) needs { Os } {
     if (with<bool>(h) { mut a => a.refresh_saved() }) { save(h) }
     Kit.clear(menu)
-    let status = with<str>(h) { mut a => "${a.title}: ${a.status()}" }
-    Kit.add_item(menu, item(status, "", h))
-    if (with<bool>(h) { mut a => a.crashed }) { Kit.add_item(menu, item("Crashed and reopened. The diagnostics say why", "", h)) }
-    line(menu)
-
-    let saved = with<Vec<str>>(h) { mut a => [s.address.clone() for s in a.saved] }
-    if saved.is_empty() { Kit.add_item(menu, item("No devices selected", "", h)) }
-    for address in saved { Kit.add_item(menu, device_item(h, address, true)) }
-    let others = with<Vec<str>>(h) { mut a => [k.address.clone() for k in a.known() if !a.saved.any({ s => s.address == k.address })] }
-    if !others.is_empty() {
-        line(menu)
-        let more = new_menu()
-        for address in others { Kit.add_item(more, device_item(h, address, false)) }
-        Kit.add_item(menu, folder("More Devices...", more))
+    let (status, retry, crashed) = with<(str, bool, bool)>(h) { mut a =>
+        let see = a.look()
+        let missing = a.saved.any({ s => !a.link(s.address).connected })
+        (a.summary(), a.mac.active(see) && missing, a.crashed)
     }
-    line(menu)
-    Kit.add_item(menu, folder("Ownership Trigger", trigger_menu(h)))
-    Kit.add_item(menu, folder("Trusted Computers", computers_menu(h)))
-    if !saved.is_empty() { Kit.add_item(menu, item("Retry Handoff", "retry", h)) }
+    Kit.add_item(menu, item(status, "", h))
+    if retry { Kit.add_item(menu, item("Connect Devices Again", "retry", h)) }
+    if crashed { Kit.add_item(menu, item("Crashed and reopened. The diagnostics say why", "", h)) }
     peek_items(h, menu)
     line(menu)
-    if !is_real(h) {
-        let m = new_menu()
-        let (display, dock, power) = with<(bool, bool, Option<bool>)>(h) { mut a => (a.pretend.display, a.pretend.dock, a.pretend.power) }
-        Kit.add_item(m, tick(item("Pretend Display Attached", if display { "display:off" } else { "display:on" }, h), display))
-        Kit.add_item(m, tick(item("Pretend Dock Attached", if dock { "dock:off" } else { "dock:on" }, h), dock))
-        Kit.add_item(m, tick(item("Charger Attached", if power == .Some(true) { "power:battery" } else { "power:ac" }, h), power == .Some(true)))
-        line(m)
-        Kit.add_item(m, item("Close the Lid", "sleep", h))
-        Kit.add_item(m, item("Open the Lid", "wake", h))
-        Kit.add_item(menu, folder("Pretending", m))
-    }
-    Kit.add_item(menu, item("Collect Diagnostics from All Macs…", "diagnostics", h))
-    let quit = item("Quit", "quit", h)
+    Kit.add_item(menu, folder("Settings", settings_menu(h)))
+    if !is_real(h) { Kit.add_item(menu, folder("Pretending", pretend_menu(h))) }
+    let quit = item("Quit AutoPair", "quit", h)
     let version = bundle_info("CFBundleShortVersionString") ?? ""
-    let title = Kit.autorelease(Kit.attributed_init(Kit.alloc(Kit.attributed_class()), ns("Quit"), .None))
+    let title = Kit.autorelease(Kit.attributed_init(Kit.alloc(Kit.attributed_class()), ns("Quit AutoPair"), .None))
     Kit.attributed_append(title, Kit.autorelease(Kit.attributed_init(Kit.alloc(Kit.attributed_class()), ns("  v$version"), .Some(looks(11.0, Kit.secondary_color(Kit.color_class()))))))
     Kit.set_attributed_title(quit, title)
     Kit.add_item(menu, quit)
+}
+/// Where the devices are, in one line.
+priv fn App.summary(mut a: App) -> str needs { Os } {
+    if a.saved.is_empty() { return "No Keyboard or Trackpad Chosen Yet" }
+    let words = a.status()
+    if a.mac.phase != .Idle { return words }
+    let here = [s.name.clone() for s in a.saved if a.link(s.address).connected]
+    if here.is_empty() { "Devices Not Here: $words" } else { "Here: ${std.text.join(here, ", ")}" }
+}
+priv fn settings_menu(h: u64) -> Obj needs { Os } {
+    let m = new_menu()
+    let (open, trusted) = with<(bool, Vec<autopair.Computer>)>(h) { mut a => (a.peek.allowed, [autopair.Computer { id: t.id.clone(), name: t.name.clone() } for t in a.trust.trusted]) }
+    Kit.add_item(m, folder("Devices That Move Between Macs", devices_menu(h)))
+    Kit.add_item(m, folder("They Go to the Mac With", trigger_menu(h)))
+    line(m)
+    Kit.add_item(m, tick(item("Let My Other Macs Peek at This One", if open { "peeking:off" } else { "peeking:on" }, h), open))
+    Kit.add_item(m, folder("Add a Mac", add_menu(h)))
+    if !trusted.is_empty() {
+        let gone = new_menu()
+        for t in trusted { Kit.add_item(gone, item(t.name, "forget:${t.id}", h)) }
+        Kit.add_item(m, folder("Forget a Mac", gone))
+    }
+    line(m)
+    Kit.add_item(m, item("Copy Diagnostics From All Macs", "diagnostics", h))
+    m
+}
+priv fn devices_menu(h: u64) -> Obj needs { Os } {
+    let m = new_menu()
+    Kit.set_delegate(m, .Some(with<Obj>(h) { mut a => a.delegate }))
+    let (saved, others) = with<(Vec<str>, Vec<str>)>(h) { mut a =>
+        ([s.address.clone() for s in a.saved], [k.address.clone() for k in a.known() if !a.saved.any({ s => s.address == k.address })])
+    }
+    Kit.add_item(m, item(if saved.is_empty() { "Click the Ones That Should Move" } else { "These Move. Click One to Leave It Out" }, "", h))
+    for address in saved { Kit.add_item(m, device_item(h, address, true)) }
+    if !saved.is_empty() && !others.is_empty() { line(m); Kit.add_item(m, item("These Don't", "", h)) }
+    for address in others { Kit.add_item(m, device_item(h, address, false)) }
+    m
+}
+priv fn pretend_menu(h: u64) -> Obj needs { Os } {
+    let m = new_menu()
+    let (display, dock, power) = with<(bool, bool, Option<bool>)>(h) { mut a => (a.pretend.display, a.pretend.dock, a.pretend.power) }
+    Kit.add_item(m, tick(item("Pretend Display Attached", if display { "display:off" } else { "display:on" }, h), display))
+    Kit.add_item(m, tick(item("Pretend Dock Attached", if dock { "dock:off" } else { "dock:on" }, h), dock))
+    Kit.add_item(m, tick(item("Charger Attached", if power == .Some(true) { "power:battery" } else { "power:ac" }, h), power == .Some(true)))
+    line(m)
+    Kit.add_item(m, item("Close the Lid", "sleep", h))
+    Kit.add_item(m, item("Open the Lid", "wake", h))
+    m
 }
 
 priv fn trigger_menu(h: u64) -> Obj needs { Os } {
@@ -170,7 +198,7 @@ priv fn trigger_menu(h: u64) -> Obj needs { Os } {
         (a.mac.kind, a.hardware.clone(), a.plugged_in())
     }
     let m = new_menu()
-    Kit.add_item(m, tick(item("External Display", "trigger:display", h), kind == .ExternalDisplay))
+    Kit.add_item(m, tick(item("An External Display", "trigger:display", h), kind == .ExternalDisplay))
     let by_dock = kind == .ConnectedHardware
     let list = new_menu()
     let offers = autopair.choices(all)
@@ -183,59 +211,57 @@ priv fn trigger_menu(h: u64) -> Obj needs { Os } {
         let on = by_dock && (if chosen is .Some(c) { c.matches(o) } else { false })
         Kit.add_item(list, tick(item(o.title(), "hardware:${std.json.encode(o)}", h), on))
     }
-    Kit.add_item(m, tick(folder("Connected Hardware", list), by_dock))
+    Kit.add_item(m, tick(folder("A Dock or Other Hardware", list), by_dock))
     m
 }
-priv fn computers_menu(h: u64) -> Obj needs { Os } {
-    let (me, trusted, found) = with<(str, Vec<autopair.Computer>, Vec<autopair.Computer>)>(h) { mut a =>
-        (
-            a.trust.me.name.clone(),
-            [autopair.Computer { id: t.id.clone(), name: t.name.clone() } for t in a.trust.trusted],
-            [autopair.Computer { id: f.id.clone(), name: f.name.clone() } for f in a.net.found if a.trust.find(f.id).is_none()],
-        )
-    }
+priv fn add_menu(h: u64) -> Obj needs { Os } {
+    let found = with<Vec<autopair.Computer>>(h) { mut a => [autopair.Computer { id: f.id.clone(), name: f.name.clone() } for f in a.net.found if a.trust.find(f.id).is_none()] }
     let m = new_menu()
-    Kit.add_item(m, item("This Mac: $me", "", h))
+    Kit.add_item(m, item("Show a Code on This Mac…", "code", h))
     line(m)
-    if trusted.is_empty() { Kit.add_item(m, item("No trusted computers", "", h)) }
-    for t in trusted {
-        let inside = new_menu()
-        Kit.add_item(inside, item("Forget Computer", "forget:${t.id}", h))
-        Kit.add_item(m, tick(folder(t.name, inside), true))
-    }
-    line(m)
-    let open = with<bool>(h) { mut a => a.peek.allowed }
-    Kit.add_item(m, tick(item("Let Trusted Computers Peek at This Mac", if open { "peeking:off" } else { "peeking:on" }, h), open))
-    line(m)
-    let add = new_menu()
-    if found.is_empty() { Kit.add_item(add, item("No unpaired Macs found", "", h)) }
-    for f in found { Kit.add_item(add, item(f.name, "ask-code:${f.id}", h)) }
-    Kit.add_item(m, folder("Pair Another Mac", add))
-    Kit.add_item(m, item("Show Pairing Code…", "code", h))
+    Kit.add_item(m, item(if found.is_empty() { "No Other Mac With AutoPair Found" } else { "Or Type the Code of" }, "", h))
+    for f in found { Kit.add_item(m, item("${f.name}…", "ask-code:${f.id}", h)) }
     m
 }
 
-/// "Peek at Work", for each Mac we trust, and a way to end it from either side.
+/// Each Mac we trust, with its screen and its windows; and a way to end it from either side.
 priv fn peek_items(h: u64, menu: Obj) needs { Os } {
     let (hosting, viewing, macs) = with<(Option<str>, Option<str>, Vec<(str, str, bool)>)>(h) { mut a =>
         let macs = [(t.id.clone(), t.name.clone(), a.net.found.any({ f => f.id == t.id })) for t in a.trust.trusted]
         (a.peek.guest(), a.peek.viewed(), macs)
     }
-    if hosting.is_none() && macs.is_empty() { return }
-    line(menu)
-    if hosting is .Some(who) { Kit.add_item(menu, item("Stop $who Peeking at This Mac", "peek-stop", h)) }
+    if hosting is .Some(who) { line(menu); Kit.add_item(menu, item("Stop $who Peeking at This Mac", "peek-stop", h)) }
     for (id, name, there) in macs {
+        line(menu)
+        Kit.add_item(menu, item(if there { name } else { "$name — Not Reachable" }, "", h))
         if viewing == .Some(id.clone()) { Kit.add_item(menu, item("Stop Peeking at $name", "peek-leave", h)) }
-        else { Kit.add_item(menu, item(if there { "Peek at $name" } else { "Peek at $name — Not Reachable" }, if there { "peek:$id" } else { "" }, h)) }
-        if there { Kit.add_item(menu, item("Open a Window of $name…", "window:$id", h)) }
+        if !there { continue }
+        Kit.add_item(menu, item("Peek at Its Screen", "peek:$id", h))
+        // Asked for while the menu is open, and filled in when the answer comes.
+        let windows = Kit.new(Kit.menu_class())
+        if (with<Option<Obj>>(h) { mut a => a.net.shows(id, windows) }) is .Some(old) { Kit.drop(old) }
+        Kit.add_item(menu, folder("Peek at One Window", windows))
+        fill_windows(h, id)
+        ask_windows(h, id)
     }
 }
-
-pub fn window_menu(h: u64, all: Vec<autopair.Shared>) -> Obj needs { Os } {
-    let m = new_menu()
-    if all.is_empty() { Kit.add_item(m, item("No Windows There", "", h)) }
-    for w in all { Kit.add_item(m, item(w.text(), "pick:${w.id}", h)) }
-    m
+pub fn fill_windows(h: u64, id: str) needs { Os } {
+    let state = with<Option<(Obj, str, Result<Vec<autopair.Shared>, str>)>>(h) { mut a => .Some((a.net.menu_of(id) ?? return .None, if a.trust.find(id) is .Some(t) { t.name.clone() } else { return .None }, a.net.windows_of(id))) }
+    let .Some((menu, name, list)) = state else { return }
+    Kit.clear(menu)
+    match list {
+        .Ok(all) => {
+            if all.is_empty() { Kit.add_item(menu, item("No Windows Open There", "", h)) }
+            all.sort_by({ (x: autopair.Shared, y: autopair.Shared) -> Ordering => std.text.lower(x.app).cmp(std.text.lower(y.app)) })
+            for w in all { Kit.add_item(menu, item(autopair.shortened(w.text(), 70), "window:$id:${w.id}", h)) }
+        }
+        .Err(why) => Kit.add_item(menu, item(match why {
+            "asking" => "Asking $name…"
+            "off" => "Turn On Settings → Let My Other Macs Peek at This One, on $name"
+            "screen" => "Allow Screen Recording for AutoPair on $name"
+            _ => "$name Didn't Answer. Update AutoPair There"
+        }, "", h))
+    }
 }
 
 /// The whole menu as text, for looking at it from outside.
@@ -368,9 +394,8 @@ pub fn run(h: u64, command: str) needs { Os } {
         "code" => show_code(h)
         "ask-code" => ask_code(h, what)
         "pair" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { pair_mac(h, p[0], p[1]) } }
-        "peek" => peek_at(h, what)
-        "window" => window_at(h, what)
-        "pick" => pick_window(h, (std.text.parse_u64(what) ?? 0).to_u32())
+        "peek" => peek_at(h, what, 0, false)
+        "window" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { peek_at(h, p[0], (std.text.parse_u64(p[1]) ?? 0).to_u32(), false) } }
         "peek-stop" => stop_hosting(h, "stopped from the menu")
         "peek-leave" => stop_viewing(h, "stopped from the menu")
         "peeking" => allow_peeking(h, what == "on")
@@ -463,7 +488,7 @@ priv fn show_code(h: u64) needs { Os } {
     Kit.set_font(f, Kit.digits_font(Kit.font_class(), 24.0, 0.23))
     Kit.set_selectable(f, true)
     Kit.set_frame(f, rect(0.0, 0.0, 220.0, 32.0))
-    let _ = alert("Pair This Mac", "On your other Mac, choose Pair Another Mac and enter this code. It expires in 5 minutes.", ["Done"], .Some(f))
+    let _ = alert("Pair This Mac", "On your other Mac, choose Settings → Add a Mac in AutoPair, and enter this code. It expires in 5 minutes.", ["Done"], .Some(f))
     with<()>(h) { mut a => a.trust.hide_code() }
 }
 priv fn ask_code(h: u64, id: str) needs { Os } {

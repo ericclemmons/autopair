@@ -71,6 +71,7 @@ pub extern service Kit {
     @objc_block("repeatable") fn plain_block(f: () -> ()) -> objc.ObjcBlock<fn() -> ()>
 
     // The app, its icon and its menu
+    @objc("supermenu") fn menu_above(m: Obj) -> Option<Obj>
     @objc_class("NSApplication") fn app_class() -> objc.ObjcClass
     @objc("sharedApplication") fn app(c: objc.ObjcClass) -> Obj
     @objc("setActivationPolicy:") fn set_policy(a: Obj, p: i64) -> bool
@@ -253,7 +254,7 @@ pub extern service Kit {
 }
 
 /// Everything a callback from macOS may use.
-pub bundle Os = { Kit, Blue, Calls, Media, objc.Runtime, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live }
+pub bundle Os = { Kit, Blue, Calls, Media, Socket, objc.Runtime, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live }
 
 pub fn ns(s: str) -> Obj needs { Os } {
     provide { std.mem.Arena } { Kit.string(Kit.string_class(), std.ffi.CStr.from_str(s) ?? c"?") }

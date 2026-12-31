@@ -30,9 +30,11 @@ pub extern service Media {
     fn point_of(v: Obj, kind: u32, mut p: objc.CgPoint) -> bool = "AXValueGetValue"
     fn size_of(v: Obj, kind: u32, mut s: objc.CgSize) -> bool = "AXValueGetValue"
     fn origin(config: u64, display: u32, x: i32, y: i32) -> i32 = "CGConfigureDisplayOrigin"
-    @objc_class("NSEvent") fn mouse_class() -> objc.ObjcClass
-    @objc("mouseLocation") fn mouse(c: objc.ObjcClass) -> objc.CgPoint
-    @objc("popUpMenuPositioningItem:atLocation:inView:") fn pop_up(m: Obj, i: Option<Obj>, move p: objc.CgPoint, v: Option<Obj>) -> bool
+    // A sharp picture, and words to type
+    @objc_class("CIImage") fn core_image_class() -> objc.ObjcClass
+    @objc("imageWithCVPixelBuffer:") fn core_image(c: objc.ObjcClass, p: Obj) -> Option<Obj>
+    @objc("initWithCIImage:") fn bitmap_from_core(b: Obj, i: Obj) -> Option<Obj>
+    fn set_letters(e: Obj, n: u64, @ptr letters: [u16]) = "CGEventKeyboardSetUnicodeString"
     @objc("setTitlebarAppearsTransparent:") fn set_clear_title(w: Obj, yes: bool)
     @objc("setContentMinSize:") fn set_smallest(w: Obj, move s: objc.CgSize)
 
