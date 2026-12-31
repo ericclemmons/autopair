@@ -1,0 +1,70 @@
+namespace autopair
+
+priv fn told(all: Vec<Line>, pad: str) -> str {
+    let out = ""
+    for l in all {
+        let (words, inside): (str, Vec<Line>) = match l {
+            .Rule => ("--", []), .Words { text } => ("($text)", []), .Do { text, ticked, .. } => ("${if ticked { "✓ " } else { "" }}$text", [])
+            .More { text, ticked, inside } => ("${if ticked { "✓ " } else { "" }}$text >", inside.clone())
+            .Thing { name, how, inside, .. } => ("[$name | $how]", inside.clone())
+        }
+        out = "$out$pad$words\n${told(inside, "$pad  ")}"
+    }
+    out
+}
+priv fn commands(all: Vec<Line>) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for l in all {
+        match l { .Do { command, ticked, .. } => out.push((command.clone(), ticked)), .More { inside, .. } | .Thing { inside, .. } => { for c in commands(inside) { out.push((c.0.clone(), c.1)) } }, _ => {} }
+    }
+    out
+}
+priv fn trackpad(connected: bool) -> Gadget { Gadget { address: "aa", name: "Magic Trackpad", symbol: "keyboard", connected } }
+priv fn windows() -> Vec<Shared> { [Shared { id: 9, app: "T3 Code", title: "A thread" }, Shared { id: 7, app: "Dia", title: "Mail" }, Shared { id: 8, app: "Dia", title: "Room Swap" }] }
+
+test "the menu says how things are first, and what to do one step further in" {
+    let g = Glance {
+        gadgets: [trackpad(true)], macs: [OtherMac { id: "m", name: "Personal", there: true, windows: .Ok(windows()) }], news: .None, may_retry: true
+        using: .Some(Using { id: "m", window: 8, title: "Dia", seen: true }), guest: .None
+    }
+    assert told(g.lines(), "") == """
+        [Magic Trackpad | Connected]
+          Connect Again
+          Don't Move It Between Macs
+        --
+        [Personal | You're using Dia]
+          Stop Remote Control
+          --
+          (Remote Control)
+          Entire Screen
+          --
+          ✓ Dia >
+            Mail
+            ✓ Room Swap
+          T3 Code
+
+        """
+}
+/// All there can be, one after another.
+test "whatever is going on, the menu holds together" {
+    let lists: Vec<Result<Vec<Shared>, str>> = [.Ok([]), .Ok(windows()), .Err("asking"), .Err("off"), .Err("screen"), .Err("silent")]
+    for list in lists { for there in [true, false] { for connected in [true, false] { for guest in [true, false] { for using in [0u32, 1, 2, 3] { for seen in [true, false] {
+        let g = Glance {
+            gadgets: [trackpad(connected)], macs: [OtherMac { id: "m", name: "Personal", there, windows: match list { .Ok(all) => .Ok(all.clone()), .Err(e) => .Err(e.clone()) } }, OtherMac { id: "n", name: "Other", there: false, windows: .Err("asking") }]
+            news: .None, may_retry: connected, guest: if guest { .Some("Personal") } else { .None }
+            using: if using == 0 { .None } else { .Some(Using { id: "m", window: if using == 1 { 0 } else { using + 5 }, title: "", seen }) }
+        }
+        let all = commands(g.lines())
+        let words = told(g.lines(), "")
+        // One thing is used at most, and it can always be ended.
+        assert [1u64 for c in all if c.1].len() <= 1
+        assert (using != 0) == all.any({ c => c.0 == "peek-leave" })
+        assert guest == all.any({ c => c.0 == "peek-stop" })
+        // A Mac that isn't there offers nothing that can't work.
+        assert there || !all.any({ c => c.0.starts_with("peek:") || c.0.starts_with("window:") })
+        assert !all.any({ c => c.0.starts_with("peek:n") })
+        assert words.contains("[Magic Trackpad | ${if connected { "Connected" } else { "Not connected to this Mac" }}]")
+        assert !words.contains("--\n  --") && !words.ends_with("--\n")
+        assert words.contains("| Connected]\n  (Remote") == (there && !guest && using == 0)
+    } } } } } }
+}

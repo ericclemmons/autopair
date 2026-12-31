@@ -1,0 +1,99 @@
+/// What the menu says. At a glance: is everything connected, and who uses which Mac. What can be done about it is one step further in.
+namespace autopair
+
+@derive(Copy, Eq, Show) pub enum Tint { Blue, Green, Gray }
+@derive(Eq, Show) pub enum Line {
+    Rule
+    /// Only to read.
+    Words { text: str }
+    /// `command` is what `run` does.
+    Do { text: str, command: str, ticked: bool }
+    More { text: str, ticked: bool, inside: Vec<Line> }
+    /// A device or a Mac, with how it is. `id` says whose lines those are, to fill them again later.
+    Thing { name: str, how: str, symbol: str, tint: Tint, id: str, inside: Vec<Line> }
+}
+
+@derive(Eq, Show) pub struct Gadget { pub address: str, pub name: str, pub symbol: str, pub connected: bool }
+@derive(Eq, Show) pub struct OtherMac {
+    pub id: str, pub name: str, pub there: bool
+    /// Or why we don't know.
+    pub windows: Result<Vec<Shared>, str>
+}
+/// What we look at: a window's number, or 0 for the screen. `seen`: there are pictures already.
+@derive(Eq, Show) pub struct Using { pub id: str, pub window: u32, pub title: str, pub seen: bool }
+@derive(Eq, Show) pub struct Glance {
+    pub gadgets: Vec<Gadget>, pub macs: Vec<OtherMac>
+    /// The handoff, if something is going on with it, or wrong.
+    pub news: Option<str>, pub may_retry: bool
+    pub using: Option<Using>
+    /// The name of the Mac that uses this one.
+    pub guest: Option<str>
+}
+
+pub fn Glance.lines(g: Glance) -> Vec<Line> {
+    let out: Vec<Line> = []
+    if g.news is .Some(n) { out.push(.Words { text: n.clone() }) }
+    if g.gadgets.is_empty() { out.push(.Words { text: "Choose Your Keyboard and Trackpad in Settings" }) }
+    for d in g.gadgets {
+        let inside: Vec<Line> = []
+        if g.may_retry { inside.push(.Do { text: "Connect Again", command: "retry", ticked: false }) }
+        inside.push(.Do { text: "Don't Move It Between Macs", command: "toggle:${d.address}", ticked: false })
+        out.push(.Thing { name: d.name.clone(), how: if d.connected { "Connected" } else { "Not connected to this Mac" }, symbol: d.symbol.clone(), tint: if d.connected { .Blue } else { .Gray }, id: "", inside })
+    }
+    out.push(.Rule)
+    if g.macs.is_empty() { out.push(.Words { text: "Add Your Other Mac in Settings" }) }
+    for m in g.macs {
+        let (how, tint) = g.how(m)
+        out.push(.Thing { name: m.name.clone(), how, symbol: "laptopcomputer", tint, id: m.id.clone(), inside: g.inside(m) })
+    }
+    out
+}
+priv fn Glance.using_it(g: Glance, m: OtherMac) -> Option<Using> { if g.using is .Some(u) && u.id == m.id { .Some(u.clone()) } else { .None } }
+priv fn Glance.how(g: Glance, m: OtherMac) -> (str, Tint) {
+    if g.using_it(m) is .Some(u) {
+        let what = if u.window == 0 { "its screen" } else if u.title.is_empty() { "one window" } else { shortened(u.title, 40) }
+        return if u.seen { ("You're using $what", .Green) } else { ("Opening $what…", .Green) }
+    }
+    if g.guest == .Some(m.name.clone()) { return ("Is using this Mac", .Green) }
+    if m.there { ("Connected", .Blue) } else { ("Not reachable", .Gray) }
+}
+/// What can be done with another Mac.
+pub fn Glance.inside(g: Glance, m: OtherMac) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let using = g.using_it(m)
+    let window: Option<u32> = if using is .Some(u) { .Some(u.window) } else { .None }
+    if g.guest == .Some(m.name.clone()) { out.push(.Do { text: "Stop It Using This Mac", command: "peek-stop", ticked: false }); out.push(.Rule) }
+    if using.is_some() { out.push(.Do { text: "Stop Remote Control", command: "peek-leave", ticked: false }); out.push(.Rule) }
+    if !m.there {
+        if out.is_empty() { out.push(.Words { text: "It may be asleep, or AutoPair isn't open there" }) }
+        return out
+    }
+    out.push(.Words { text: "Remote Control" })
+    out.push(.Do { text: "Entire Screen", command: "peek:${m.id}", ticked: window == .Some(0) })
+    match m.windows {
+        .Ok(all) => {
+            if !all.is_empty() { out.push(.Rule) }
+            for (app, its) in by_app(all) {
+                if its.len() == 1 { out.push(.Do { text: app.clone(), command: "window:${m.id}:${its[0].id}", ticked: window == .Some(its[0].id) }); continue }
+                let inside: Vec<Line> = [.Do { text: shortened(if w.title.is_empty() { app } else { w.title }, 60), command: "window:${m.id}:${w.id}", ticked: window == .Some(w.id) } for w in its]
+                out.push(.More { text: app.clone(), ticked: its.any({ w => window == .Some(w.id) }), inside })
+            }
+        }
+        .Err(why) => { out.push(.Rule); out.push(.Words { text: match why {
+            "asking" => "Asking for its apps…"
+            "off" => "There, turn on Settings → Allow Remote Control of This Mac"
+            "screen" => "There, allow Screen Recording for AutoPair"
+            _ => "It didn't say which apps it has. Update AutoPair there"
+        } }) }
+    }
+    out
+}
+priv fn by_app(all: Vec<Shared>) -> Vec<(str, Vec<Shared>)> {
+    let out: Vec<(str, Vec<Shared>)> = []
+    for w in all {
+        let at = out.find_index({ g => g.0 == w.app })
+        if at is .Some(i) { out[i].1.push(w.clone()) } else { out.push((w.app.clone(), [w.clone()])) }
+    }
+    out.sort_by({ (x: (str, Vec<Shared>), y: (str, Vec<Shared>)) -> Ordering => std.text.lower(x.0).cmp(std.text.lower(y.0)) })
+    out
+}

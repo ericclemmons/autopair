@@ -1,0 +1,205 @@
+/// A window lent to a guest, on the real `core` and a made-up macOS that is slow, refuses, and forgets. Random orders of everything a guest,
+/// somebody at this Mac and macOS can do.
+namespace scenes
+
+const LAPTOP: [autopair.Spot; 2] = [autopair.Spot { x: 40, y: 60, w: 1100, h: 700, full: false }, autopair.Spot { x: 0, y: 0, w: 1800, h: 1130, full: true }]
+/// No app here gets narrower than this.
+const NARROWEST: u32 = 700
+
+@derive(Copy) priv struct Pane { spot: autopair.Spot, open: bool, lent: bool, size: autopair.Size, corner: bool }
+priv struct Stage_ {
+    now: u64, lend: autopair.Lend, panes: Vec<Pane>
+    /// The window `core` has hold of.
+    held: Option<u64>
+    /// When the screen is there. `None`: no screen.
+    screen: Option<u64>, slow: u64
+    /// The recording that runs, how much it takes, and answers on their way.
+    films: Option<autopair.Size>, coming: Vec<(u64, autopair.LendEvent)>
+    want: Option<(u64, autopair.Size)>, wanted_at: u64
+    makes: u64, records: u64, fail_make: u64, fail_records: u64, lose_window: u64, seeks: u64
+    broken: Vec<(str, bool)>, overs: u64, shown: u64, reframed: u64, back_in_full: bool
+}
+@derive(Copy, Eq, Show) enum Turn { Want(u64), Fit(autopair.Size), Leave, CloseWindow(u64), Zoom, Drag, Wait(u64) }
+
+priv fn Stage_.rule(mut s: Stage_, what: str, holds: bool) { s.broken.push((what.clone(), holds)) }
+
+priv fn Stage_.hear(mut s: Stage_, e: autopair.LendEvent) {
+    let inbox: Vec<autopair.LendEvent> = [e]
+    while !inbox.is_empty() {
+        let one = inbox[0]
+        inbox = inbox[1..].to_vec()
+        for x in s.lend.step(s.now, one) { if s.does(x) is .Some(answer) { inbox.push(answer) } }
+    }
+}
+/// What macOS does, and what the app says about it.
+priv fn Stage_.does(mut s: Stage_, x: autopair.LendEffect) -> Option<autopair.LendEvent> {
+    match x {
+        .Seek { window } => {
+            s.seeks += 1
+            let i = window.to_u64() - 1
+            s.rule("only one window is away at a time", s.held.is_none())
+            if !s.panes[i].open { return .Some(.Gone) }
+            if s.seeks <= s.lose_window { return .Some(.Missing) }
+            s.held = .Some(i)
+            .Some(.Found { spot: s.panes[i].spot })
+        }
+        .LeaveFull => { if s.held is .Some(i) { s.panes[i].lent = true }; .None }
+        .Make => {
+            // What 2.0.8 got wrong: macOS makes no second one like it.
+            s.rule("there is never a second screen", s.screen.is_none())
+            s.makes += 1
+            if s.makes == s.fail_make { return .Some(.Made { ok: false }) }
+            s.screen = .Some(s.now + s.slow)
+            .Some(.Made { ok: true })
+        }
+        .Look => .Some(.Ready { ok: if s.screen is .Some(at) { at <= s.now } else { false } })
+        .Fill { size } => {
+            let .Some(i) = s.held else { s.rule("only a window we hold is moved", false); return .None }
+            s.rule("a window goes to a screen that is there", if s.screen is .Some(at) { at <= s.now } else { false })
+            if !s.panes[i].open { return .Some(.Gone) }
+            s.panes[i].lent = true
+            s.panes[i].corner = true
+            s.panes[i].size = autopair.Size { w: std.num.max(size.w, NARROWEST), h: size.h }
+            .Some(.Placed { size: s.panes[i].size, there: true })
+        }
+        .Check => {
+            let .Some(i) = s.held else { return .Some(.Gone) }
+            if !s.panes[i].open { return .Some(.Gone) }
+            .Some(.Placed { size: s.panes[i].size, there: s.panes[i].corner })
+        }
+        .Record { turn, size } => {
+            s.rule("one recording at a time", s.films.is_none())
+            s.rule("nothing but the window is recorded", if s.held is .Some(i) { s.panes[i].size == size && s.panes[i].corner } else { false })
+            s.records += 1
+            let ok = s.records > s.fail_records
+            if ok { s.films = .Some(size) }
+            s.coming.push((s.now + 200, .Recording { turn, ok }))
+            .None
+        }
+        .Reframe { size } => { s.reframed += 1; s.rule("only a recording changes its size", s.films.is_some()); s.films = .Some(size); .None }
+        .StopRecording => { s.films = .None; .None }
+        .Return { spot, full } => {
+            if s.held is .Some(i) {
+                s.rule("a window goes back to its own place", spot == s.panes[i].spot)
+                if full || !spot.full { s.panes[i].lent = false }
+                if full { s.back_in_full = true }
+            }
+            .None
+        }
+        .Release => { s.held = .None; .None }
+        .DropScreen => { s.rule("the recording ends before its screen goes", s.films.is_none()); s.screen = .None; .None }
+        .Over { .. } => { s.overs += 1; s.want = .None; .None }
+    }
+}
+/// Up to `until`, whatever is due in between.
+priv fn Stage_.pass(mut s: Stage_, until: u64) {
+    loop {
+        let at = std.u64.MAX
+        if s.lend.next() is .Some(t) { at = t }
+        for (t, _) in s.coming { at = std.num.min(at, t) }
+        if at > until { break }
+        s.now = std.num.max(s.now, at)
+        let due = [e for (t, e) in s.coming if t <= s.now]
+        s.coming.retain({ c => c.0 > at })
+        for e in due { s.hear(e) }
+        s.hear(.Tick)
+        s.patient()
+    }
+    s.now = until
+    s.patient()
+}
+priv fn Stage_.patient(mut s: Stage_) {
+    if s.films.is_some() { s.shown += 1; s.wanted_at = s.now }
+    if s.want.is_none() { s.wanted_at = s.now }
+    s.rule("within 20 seconds there is a picture, or the reason why not", s.now - s.wanted_at <= 20_000)
+}
+priv fn Stage_.turn(mut s: Stage_, t: Turn) {
+    match t {
+        .Want(i) => {
+            let size = if s.want is .Some((_, z)) { z } else { autopair.Size { w: 1200, h: 800 } }
+            s.want = .Some((i, size)); s.wanted_at = s.now
+            s.hear(.Want { window: i.to_u32() + 1, size })
+        }
+        .Fit(size) => { if s.want is .Some((i, _)) { s.want = .Some((i, size)); s.wanted_at = s.now }; s.hear(.Fit { size }) }
+        .Leave => { s.want = .None; s.hear(.End) }
+        .CloseWindow(i) => s.panes[i].open = false
+        .Zoom => if s.held is .Some(i) && s.films.is_some() { s.panes[i].size = autopair.Size { w: 3840, h: 2160 } }
+        .Drag => if s.held is .Some(i) && s.films.is_some() { s.panes[i].corner = false }
+        .Wait(ms) => { let to = s.now + ms; s.pass(to) }
+    }
+}
+priv fn stage(slow: u64, fail_make: u64, fail_records: u64, lose_window: u64) -> Stage_ {
+    Stage_ {
+        now: 1000, lend: autopair.Lend.new(), panes: [Pane { spot, open: true, lent: false, size: autopair.Size { w: 1100, h: 700 }, corner: false } for spot in LAPTOP]
+        held: .None, screen: .None, slow, films: .None, coming: [], want: .None, wanted_at: 1000, makes: 0, records: 0, fail_make, fail_records, lose_window, seeks: 0
+        broken: [], overs: 0, shown: 0, reframed: 0, back_in_full: false
+    }
+}
+/// Nobody wants anything any more, and nothing moves.
+priv fn Stage_.at_rest(s: Stage_) -> Vec<(str, bool)> {
+    [
+        ("afterwards the screen is gone", s.screen.is_none())
+        ("afterwards nothing is recorded", s.films.is_none())
+        ("afterwards every window is back in its place", s.held.is_none() && !s.panes.any({ p => p.open && p.lent }))
+    ]
+}
+priv fn Stage_.as_wanted(s: Stage_) -> bool {
+    let .Some((i, size)) = s.want else { return s.films.is_none() }
+    s.held == .Some(i) && s.films == .Some(autopair.Size { w: std.num.max(size.w, NARROWEST), h: size.h }) && s.panes[i].corner
+}
+
+const SIZES: [autopair.Size; 4] = [autopair.Size { w: 1704, h: 1304 }, autopair.Size { w: 1130, h: 1304 }, autopair.Size { w: 660, h: 420 }, autopair.Size { w: 1200, h: 800 }]
+const PAUSES: [u64; 6] = [0, 50, 250, 700, 1600, 6000]
+
+priv fn any_turn(mut t: std.Tape) -> Turn {
+    match t.pick(16) {
+        0 | 1 | 2 => .Want(t.pick(2)), 3 | 4 | 5 | 6 => .Fit(SIZES[t.pick(4)]), 7 | 8 => .Leave, 9 => .CloseWindow(t.pick(2)), 10 => .Zoom, 11 => .Drag
+        _ => .Wait(PAUSES[t.pick(6)])
+    }
+}
+priv fn any_lending(mut t: std.Tape, mut reach: verify.ReachTracker) -> verify.Check {
+    let s = stage([100u64, 900, 3000, 9000][t.pick(4)], t.pick(5), [0u64, 0, 2, 99][t.pick(4)], [0u64, 0, 4, 99][t.pick(4)])
+    for _ in 0u64..3 + t.pick(14) { s.turn(any_turn(mut t)); s.turn(.Wait(PAUSES[t.pick(6)])) }
+    s.turn(.Wait(40_000))
+    s.rule("once it's quiet, the guest sees the window in the size they want, or knows why not", s.as_wanted())
+    let shown = s.films.is_some()
+    s.turn(.Leave)
+    s.turn(.Wait(5000))
+    for (rule, holds) in s.broken { let _ = reach.always(rule, holds) }
+    for (rule, holds) in s.at_rest() { let _ = reach.always(rule, holds) }
+    let _ = reach.sometimes("a window is still shown in the end", shown)
+    let _ = reach.sometimes("it gets another size without a new recording", s.reframed > 1)
+    let _ = reach.sometimes("a window returns to its full screen", s.back_in_full)
+    let _ = reach.sometimes("the guest hears why not", s.overs > 0)
+    .Pass
+}
+test "every order of lending keeps the rules" (seed: u64) {
+    let proof = verify.simulate("lending", .{ seed: seed + 1, trials: 2000, max_steps: 128 }) { mut t, mut reach => any_lending(mut t, mut reach) }
+    proof.assert_ok()
+}
+
+test "what happened on New Year's Eve: a full-screen window, made another size twice" {
+    let s = stage(900, 0, 0, 0)
+    for t in [Turn.Want(1), .Wait(6000), .Fit(SIZES[0]), .Wait(2000)] { s.turn(t) }
+    assert s.films == .Some(SIZES[0])
+    for t in [Turn.Fit(SIZES[1]), .Wait(500)] { s.turn(t) }
+    assert s.films == .Some(SIZES[1])
+    assert s.makes == 1 && s.records == 1 && s.overs == 0
+    for t in [Turn.Leave, .Wait(2000)] { s.turn(t) }
+    assert s.back_in_full && s.screen.is_none()
+}
+test "another window right after the last one" {
+    let s = stage(100, 0, 0, 0)
+    for t in [Turn.Want(0), .Wait(3000), .Leave, .Wait(50), .Want(1), .Wait(8000)] { s.turn(t) }
+    assert s.held == .Some(1) && s.films.is_some() && !s.panes[0].lent
+    assert !s.broken.any({ b => !b.1 })
+}
+test "what counts as a window" {
+    let one = autopair.Trace { layer: 0, titled: true, w: 1100, h: 700, ordinary_app: true, on_a_screen: true, ours: false }
+    assert one.is_window()
+    // Hammerspoon's settings, closed; and ChatGPT's questions about permissions, never opened.
+    assert !autopair.Trace { ordinary_app: false, on_a_screen: false, ..one }.is_window()
+    assert !autopair.Trace { on_a_screen: false, ..one }.is_window()
+    assert !autopair.Trace { ours: true, ..one }.is_window()
+    assert !autopair.Trace { layer: 25, ..one }.is_window()
+}

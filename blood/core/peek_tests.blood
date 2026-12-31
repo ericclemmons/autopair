@@ -14,7 +14,7 @@ test "everything said while peeking arrives as it was" {
         .Spaces { current: 0, pictures: [] }
         .ShowSpaces, .GoTo { space: 2 }
         .Fit { size: Size { w: 1400, h: 900 } }
-        .Type { text: "Grüße 👋\n" }, .Snap, .Snapped { png: [1u8, 2, 3] }
+        .Type { text: "Grüße 👋\n" }, .Snap, .Snapped { png: [1u8, 2, 3] }, .Bye { why: "the window was closed" }
     ]
     for p in all {
         let f = p.frame()
@@ -23,7 +23,7 @@ test "everything said while peeking arrives as it was" {
     }
 }
 test "nonsense is not a message" {
-    let bad: Vec<Vec<u8>> = [[], [0u8], [99u8], [1u8, 0, 0], [1u8, 0, 0, 1, 0, 0, 0, 1, 0, 255, 255, 255, 255], [3u8, 9, 0, 0, 0, 0, 0, 0], [5u8, 1], [8u8, 255], [9u8], [9u8, 0, 0, 0], [9u8, 0, 0, 0, 0, 5, 1], [11u8], [12u8, 0, 0, 0, 1, 0, 0, 0, 1], [13u8, 255], [14u8, 1]]
+    let bad: Vec<Vec<u8>> = [[], [0u8], [99u8], [1u8, 0, 0], [1u8, 0, 0, 1, 0, 0, 0, 1, 0, 255, 255, 255, 255], [3u8, 9, 0, 0, 0, 0, 0, 0], [5u8, 1], [8u8, 255], [9u8], [9u8, 0, 0, 0], [9u8, 0, 0, 0, 0, 5, 1], [11u8], [12u8, 0, 0, 0, 1, 0, 0, 0, 1], [13u8, 255], [14u8, 1], [16u8, 255]]
     for b in bad { assert Peeked.read(b).is_none() }
     assert peek_length([0u8, 0, 0, 0]).is_none()
     assert peek_length([255u8, 0, 0, 0]).is_none()

@@ -52,6 +52,8 @@ pub const PEEK_LONGEST: u64 = 33_554_432
     /// One picture that's sharp, as a PNG: asked for, and answered.
     Snap
     Snapped { png: Vec<u8> }
+    /// It ends here, and why.
+    Bye { why: str }
 }
 
 /// A window somebody could look at.
@@ -145,6 +147,7 @@ pub fn Peeked.frame(p: Peeked) -> Vec<u8> {
         .Type { text } => { out.push_byte(13); out.push_str(text) }
         .Snap => out.push_byte(14)
         .Snapped { png } => { out.push_byte(15); out.push_bytes(png) }
+        .Bye { why } => { out.push_byte(16); out.push_str(why) }
     }
     out.put_u32_be(0, (out.len() - 4).to_u32())
     std.bytes.Bytes.into_vec(move out)
@@ -197,6 +200,7 @@ pub fn Peeked.read(b: [u8]) -> Option<Peeked> {
         13 => .Some(.Type { text: std.text.from_utf8_slice(r) ?? return .None })
         14 => if r.is_empty() { .Some(.Snap) } else { .None }
         15 => .Some(.Snapped { png: r.to_vec() })
+        16 => .Some(.Bye { why: std.text.from_utf8_slice(r) ?? return .None })
         _ => .None
     }
 }
