@@ -77,6 +77,9 @@ A dark frame with a green line goes around the other Mac's screen. It names the 
 has a **Disconnect** button. The other Mac's screen takes on the size of the screen you
 look at it on, less the frame.
 
+A modifier key held by itself stays on the Mac you sit at, so push-to-talk listens there
+only. It goes to the other Mac with the first key or click you hold it for.
+
 | Keys | Do |
 |---|---|
 | Control-← and → | Move between Spaces of the Mac you sit at |

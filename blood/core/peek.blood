@@ -114,6 +114,23 @@ pub fn peek_flags(code: u16, flags: u64) -> u64 {
 /// Shift, Control and so on, which macOS tells apart from other keys.
 pub fn is_modifier(code: u16) -> bool { code >= 54 && code <= 63 }
 
+/// Modifier keys that are down here, but that the other Mac hasn't heard of. One held by itself is meant for this Mac:
+/// push-to-talk, say, which would otherwise listen on both. It crosses over with the first key or click it's held for.
+pub struct Modifiers { pub waiting: Vec<u16> }
+/// Whether the other Mac should hear of a press now. `dragging`: a mouse button is down there, and the key changes the drag.
+pub fn Modifiers.pressed(mut m: Modifiers, code: u16, dragging: bool) -> bool {
+    // Caps Lock does its work alone.
+    if dragging || code == 57 { return true }
+    if !m.waiting.contains(code) { m.waiting.push(code) }
+    false
+}
+/// Whether the other Mac should hear of the release: only if it heard of the press.
+pub fn Modifiers.released(mut m: Modifiers, code: u16) -> bool {
+    let waited = m.waiting.contains(code)
+    m.waiting.retain({ c => c != code })
+    !waited
+}
+
 /// Where a point of the window is on a picture that keeps its shape, in 65535ths. Nothing in the black bars.
 pub fn on_picture(x: f64, y: f64, w: f64, h: f64, picture: Size) -> Option<(u16, u16)> {
     let (fx, fy) = share(x, y, w, h, picture) ?? return .None
