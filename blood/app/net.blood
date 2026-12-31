@@ -163,14 +163,14 @@ pub fn pair_mac(h: u64, id: str, code: str) needs { Os } {
     talk(h, e, m, .Pairing { with: id.clone(), code: code.clone(), nonce }, ANSWERS_WITHIN)
 }
 
-/// Asks a Mac to show its screen, on a display of this size.
-pub fn ask_to_peek(h: u64, id: str, size: autopair.Size) needs { Os } {
+/// Asks a Mac to show its screen or a window, of this size.
+pub fn ask_to_peek(h: u64, id: str, wish: str) needs { Os } {
     let nonce = random(16)
     let at = wall()
     let ready = with<Option<(Obj, autopair.Message)>>(h) { mut a =>
         let e = a.reach(id) ?? return .None
         let to = a.trust.find(id) ?? return .None
-        .Some((e, a.trust.say("peek", to, [size.text()], at, nonce)))
+        .Some((e, a.trust.say("peek", to, [wish.clone()], at, nonce)))
     }
     let .Some((e, m)) = ready else { peek_refused(h, id, "away"); return }
     talk(h, e, m, .Peek { with: id.clone() }, ANSWERS_WITHIN)

@@ -165,8 +165,12 @@ async function peeking({ a, b, until, stays }) {
   if (shown < 20) throw new Error(`only ${shown} pictures arrived`)
   await a.tell(`peek:${b.settings.id}`)
   await until("A looks again", () => a.log.split("peek: looking at B").length === 3)
+  await a.tell(`window:${b.settings.id}`)
+  await until("A sees which windows B has", () => a.log.includes("1 windows there"))
+  await a.tell("pick:7")
+  await until("A picks one, and B's pictures come", () => b.log.includes("they want window 7") && a.log.split("peek: looking at B").length === 4)
   await b.tell("peeking:off")
-  await until("B doesn't allow it any more, and A's window goes", () => a.log.split("stopped looking at").length === 3)
+  await until("B doesn't allow it any more, and A's window goes", () => a.log.split("stopped looking at").length === 4)
 }
 
 const all = { peeking, pairing, docking, moving, refusing, sleeping, alone }

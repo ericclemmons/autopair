@@ -13,6 +13,10 @@ test "everything said while peeking arrives as it was" {
         .Spaces { current: 1, pictures: [[1u8, 2], [], [3u8]] }
         .Spaces { current: 0, pictures: [] }
         .ShowSpaces, .GoTo { space: 2 }
+        .Windows { all: [Shared { id: 7, app: "Söme App", title: "" }, Shared { id: 8, app: "B", title: "A window" }] }
+        .Windows { all: [] }
+        .Pick { window: 70000 }
+        .Fit { size: Size { w: 1400, h: 900 } }
     ]
     for p in all {
         let f = p.frame()
@@ -21,10 +25,16 @@ test "everything said while peeking arrives as it was" {
     }
 }
 test "nonsense is not a message" {
-    let bad: Vec<Vec<u8>> = [[], [0u8], [99u8], [1u8, 0, 0], [1u8, 0, 0, 1, 0, 0, 0, 1, 0, 255, 255, 255, 255], [3u8, 9, 0, 0, 0, 0, 0, 0], [5u8, 1], [8u8, 255], [9u8], [9u8, 0, 0, 0], [9u8, 0, 0, 0, 0, 5, 1], [11u8]]
+    let bad: Vec<Vec<u8>> = [[], [0u8], [99u8], [1u8, 0, 0], [1u8, 0, 0, 1, 0, 0, 0, 1, 0, 255, 255, 255, 255], [3u8, 9, 0, 0, 0, 0, 0, 0], [5u8, 1], [8u8, 255], [9u8], [9u8, 0, 0, 0], [9u8, 0, 0, 0, 0, 5, 1], [11u8], [12u8, 0, 0, 0, 1, 0, 0, 0, 9, 1], [13u8, 1], [14u8, 0, 0, 0, 1, 0, 0, 0, 1]]
     for b in bad { assert Peeked.read(b).is_none() }
     assert peek_length([0u8, 0, 0, 0]).is_none()
     assert peek_length([255u8, 0, 0, 0]).is_none()
+}
+test "a guest asks for a screen or for a window" {
+    assert peek_wish("1400x900") == .Some((Size { w: 1400, h: 900 }, false))
+    assert peek_wish("window:1400x900") == .Some((Size { w: 1400, h: 900 }, true))
+    assert peek_wish("door:1400x900").is_none()
+    assert peek_wish("window:").is_none()
 }
 test "sizes" {
     assert Size.read("3440x1440") == .Some(Size { w: 3440, h: 1440 })

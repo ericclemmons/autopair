@@ -24,6 +24,8 @@ pub extern service Calls {
     @c_symbol("ap_frame") fn frame() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Obj, i64) -> ()>
     @c_symbol("ap_stream_ended") fn stream_ended() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Option<Obj>) -> ()>
     @c_symbol("ap_window_closed") fn window_closed() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_window_sized") fn window_sized() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    fn window_number(element: Obj) -> u32 = "ap_window_id"
     @c_symbol("ap_leave") fn leave() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_window_behind") fn window_behind() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_listen") fn listen() -> std.ffi.CFn<fn(u64) -> ()>
@@ -51,6 +53,7 @@ pub fn make_classes() needs { Os } {
         && Media.method_frame(c, sel(c"stream:didOutputSampleBuffer:ofType:"), Calls.frame(), c"v@:@^vq")
         && Kit.method2(c, sel(c"stream:didStopWithError:"), Calls.stream_ended(), two)
         && Kit.method(c, sel(c"windowWillClose:"), Calls.window_closed(), one)
+        && Kit.method(c, sel(c"windowDidResize:"), Calls.window_sized(), one)
         && Kit.method(c, sel(c"leave:"), Calls.leave(), one)
         && Kit.method(c, sel(c"windowDidResignKey:"), Calls.window_behind(), one)
     assert ok
@@ -224,7 +227,15 @@ priv fn peek_items(h: u64, menu: Obj) needs { Os } {
     for (id, name, there) in macs {
         if viewing == .Some(id.clone()) { Kit.add_item(menu, item("Stop Peeking at $name", "peek-leave", h)) }
         else { Kit.add_item(menu, item(if there { "Peek at $name" } else { "Peek at $name — Not Reachable" }, if there { "peek:$id" } else { "" }, h)) }
+        if there { Kit.add_item(menu, item("Open a Window of $name…", "window:$id", h)) }
     }
+}
+
+pub fn window_menu(h: u64, all: Vec<autopair.Shared>) -> Obj needs { Os } {
+    let m = new_menu()
+    if all.is_empty() { Kit.add_item(m, item("No Windows There", "", h)) }
+    for w in all { Kit.add_item(m, item(w.text(), "pick:${w.id}", h)) }
+    m
 }
 
 /// The whole menu as text, for looking at it from outside.
@@ -358,6 +369,8 @@ pub fn run(h: u64, command: str) needs { Os } {
         "ask-code" => ask_code(h, what)
         "pair" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { pair_mac(h, p[0], p[1]) } }
         "peek" => peek_at(h, what)
+        "window" => window_at(h, what)
+        "pick" => pick_window(h, (std.text.parse_u64(what) ?? 0).to_u32())
         "peek-stop" => stop_hosting(h, "stopped from the menu")
         "peek-leave" => stop_viewing(h, "stopped from the menu")
         "peeking" => allow_peeking(h, what == "on")

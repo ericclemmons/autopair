@@ -11,11 +11,31 @@ pub extern service Private {
     @indirect fn connection(f: u64) -> i32
     /// Every display with its Spaces, in the order of Mission Control.
     @indirect fn all_spaces(f: u64, connection: i32) -> Option<Obj>
+    /// The Spaces a window is on. None: it was never shown.
+    @indirect fn spaces_of(f: u64, connection: i32, which: i32, windows: Obj) -> Option<Obj>
+    /// Which window it is that Accessibility talks about.
+    @indirect fn window_id(f: u64, element: Obj, mut out: u32) -> i32
     /// A picture of a Space, also of one that isn't on the screen.
     @indirect fn picture(f: u64, connection: i32, space: u64, options: u32) -> Option<Obj>
 }
 
 pub extern service Media {
+    // Moving another app's window
+    fn windows_info(which: u32, below: u32) -> Option<Obj> = "CGWindowListCopyWindowInfo"
+    fn app_element(pid: i32) -> Obj = "AXUIElementCreateApplication"
+    fn element_get(e: Obj, name: Obj, mut out: u64) -> i32 = "AXUIElementCopyAttributeValue"
+    fn element_set(e: Obj, name: Obj, value: Obj) -> i32 = "AXUIElementSetAttributeValue"
+    fn point_value(kind: u32, p: objc.CgPoint) -> Obj = "AXValueCreate"
+    fn size_value(kind: u32, s: objc.CgSize) -> Obj = "AXValueCreate"
+    fn point_of(v: Obj, kind: u32, mut p: objc.CgPoint) -> bool = "AXValueGetValue"
+    fn size_of(v: Obj, kind: u32, mut s: objc.CgSize) -> bool = "AXValueGetValue"
+    fn origin(config: u64, display: u32, x: i32, y: i32) -> i32 = "CGConfigureDisplayOrigin"
+    @objc_class("NSEvent") fn mouse_class() -> objc.ObjcClass
+    @objc("mouseLocation") fn mouse(c: objc.ObjcClass) -> objc.CgPoint
+    @objc("popUpMenuPositioningItem:atLocation:inView:") fn pop_up(m: Obj, i: Option<Obj>, move p: objc.CgPoint, v: Option<Obj>) -> bool
+    @objc("setTitlebarAppearsTransparent:") fn set_clear_title(w: Obj, yes: bool)
+    @objc("setContentMinSize:") fn set_smallest(w: Obj, move s: objc.CgSize)
+
     fn find(library: i64, name: std.ffi.CStr) -> u64 = "dlsym"
     fn image_width(i: Obj) -> u64 = "CGImageGetWidth"
     fn image_height(i: Obj) -> u64 = "CGImageGetHeight"
