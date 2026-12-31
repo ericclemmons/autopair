@@ -1,0 +1,349 @@
+/// `autopair`, the command line: asks the AutoPair that runs, over a socket in its own folder, which only this user can open.
+/// A question is a list of words as JSON. The answer is `1` or `0`, for whether it worked, and what to print.
+namespace app
+
+pub extern service Socket {
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn bind(fd: i32, @ptr address: [u8], n: u32) -> i32 = "bind"
+    fn wait_for(fd: i32, most: i32) -> i32 = "listen"
+    fn accept(fd: i32, from: u64, n: u64) -> i32 = "accept"
+    fn connect(fd: i32, @ptr address: [u8], n: u32) -> i32 = "connect"
+    fn option(fd: i32, level: i32, name: i32, @ptr value: [u8], n: u32) -> i32 = "setsockopt"
+    fn read(fd: i32, @ptr mut into: [u8], n: u64) -> i64 = "read"
+    fn write(fd: i32, @ptr from: [u8], n: u64) -> i64 = "write"
+    fn finish(fd: i32, how: i32) -> i32 = "shutdown"
+    fn close(fd: i32) -> i32 = "close"
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
+    fn exit(code: i32) = "exit"
+    @c_symbol("_dispatch_source_type_read") fn readable() -> std.ffi.Ptr<Queue>
+    fn source(kind: std.ffi.Ptr<Queue>, fd: u64, mask: u64, q: std.ffi.Ptr<Queue>) -> Obj = "dispatch_source_create"
+    fn source_does(s: Obj, b: objc.ObjcBlock<fn() -> ()>) = "dispatch_source_set_event_handler"
+    fn resume(s: Obj) = "dispatch_resume"
+}
+
+const USAGE: str = r#"autopair: look at your other Mac, and use it, from here.
+
+  autopair status                    this Mac, its devices, and your other Macs
+  autopair windows [MAC]             the other Mac's windows: number, app, title
+  autopair peek [MAC]                its screen, in a full screen here
+      --window NUMBER|WORDS          only that window, in a window here
+      --hidden                       show nothing here, only for the commands below.
+                                     Ends when it isn't used for 10 minutes
+  autopair leave                     stop peeking
+
+While peeking:
+  autopair screenshot [FILE.png]     prints where it is. Its pixels are the X and Y below
+  autopair click X Y                 --right  --double  --hold cmd+shift
+  autopair move X Y
+  autopair drag X Y X Y
+  autopair scroll X Y LINES          down, or up if it's negative
+  autopair type WORDS                "-" reads them from the standard input
+  autopair key cmd+shift+t           also return, tab, escape, delete, up, f5 …
+
+  autopair retry                     connect the keyboard and trackpad again
+
+MAC is part of its name, and only needed if there are several."#
+
+// ── Asking ──────────────────────────────────────────────────────────────────
+
+/// What was typed after `autopair`. `None`: this is the app.
+pub fn asked_as_command(args: Vec<str>) -> Option<Vec<str>> {
+    if args.is_empty() { return .None }
+    if args[0] == "autopair" || args[0].ends_with("/autopair") { return .Some(args[1..].to_vec()) }
+    if args.len() < 2 || args[1].starts_with("-") { return .None }
+    // Any word: a mistyped command must never start a second AutoPair, which would end the first.
+    .Some(args[(if args[1] == "cli" { 2 } else { 1 })..].to_vec())
+}
+priv fn address(folder: str) -> Option<Vec<u8>> {
+    let path = std.bytes.of_str("$folder/cli")
+    if path.len() > 103 { return .None }
+    let out: Vec<u8> = [0u8 for _ in 0u64..106]
+    out[0] = 106
+    out[1] = 1
+    for i in 0u64..path.len() { out[i + 2] = path[i] }
+    .Some(out)
+}
+priv fn whole(fd: i32, most: u64) -> Vec<u8> needs { Os } {
+    let out = std.bytes.Bytes.new()
+    let part: Vec<u8> = [0u8 for _ in 0u64..65536]
+    while out.len() < most {
+        let n = Socket.read(fd, mut part, 65536)
+        if n <= 0 { break }
+        out.push_bytes(part[0..n.to_u64()])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+priv fn put(fd: i32, bytes: [u8]) needs { Os } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = Socket.write(fd, bytes[at..], bytes.len() - at)
+        if n <= 0 { return }
+        at += n.to_u64()
+    }
+}
+/// Nobody may hold up the app, and a caller who's gone may not end it.
+priv fn patient(fd: i32, seconds: u8) needs { Os } {
+    let time: Vec<u8> = [0u8 for _ in 0u64..16]
+    time[0] = seconds
+    for what in [0x1005i32, 0x1006] { let _ = Socket.option(fd, 0xffff, what, time, 16) }
+    let _ = Socket.option(fd, 0xffff, 0x1022, [1u8, 0, 0, 0], 4)
+}
+priv fn sorry(words: str) needs { Os } { std.sys.Stdio.eprintln(words); Socket.exit(1) }
+
+pub fn ask_the_app(typed: Vec<str>) needs { Os } {
+    let words = typed.clone()
+    let folder = "${text(.Some(Kit.home()))}/Library/Application Support/AutoPair"
+    if words.len() > 1 && words[0] == "--folder" { folder = words[1].clone(); words = words[2..].to_vec() }
+    if words.is_empty() || words[0] == "help" || words.contains("--help") || words[0] == "-h" { put(1, std.bytes.of_str("$USAGE\n")); return }
+    let file: Option<str> = .None
+    if words[0] == "screenshot" {
+        file = .Some(if words.len() > 1 { words[1].clone() } else { "/tmp/autopair-${std.enc.hex_str(random(4))}.png" })
+        words = ["screenshot"]
+    }
+    if words.len() == 2 && words[0] == "type" && words[1] == "-" { words = ["type", std.text.from_utf8_slice(whole(0, 1000000)) ?? ""] }
+    let fd = Socket.socket(1, 1, 0)
+    let .Some(to) = address(folder) else { sorry("That folder's name is too long for a socket."); return }
+    if Socket.connect(fd, to, 106) != 0 { sorry("AutoPair isn't running here, or is older than this. Open it first: open -a AutoPair"); return }
+    patient(fd, 40)
+    put(fd, std.bytes.of_str(std.json.encode(words)))
+    let _ = Socket.finish(fd, 1)
+    let said = whole(fd, autopair.PEEK_LONGEST)
+    if said.is_empty() { sorry("AutoPair didn't answer."); return }
+    if said[0] != 49 { sorry(std.text.from_utf8_slice(said[1..]) ?? "It didn't work."); return }
+    if file is .Some(path) {
+        try { std.sys.Fs.write(path, said[1..].to_vec())? } catch { std.sys.IoError { .. } => { sorry("Couldn't write $path"); return } }
+        put(1, std.bytes.of_str("$path\n"))
+        return
+    }
+    if said.len() > 1 { put(1, said[1..]); put(1, [10u8]) }
+}
+
+// ── Answering ───────────────────────────────────────────────────────────────
+
+/// What somebody waits for.
+@derive(Eq) pub enum Want { Windows, Window { words: str, hidden: bool }, Looking, Picture, Done }
+pub struct Caller { priv id: u32, priv fd: i32, priv want: Want, priv with: str }
+const WAITS: u64 = 30000
+
+pub fn open_socket(h: u64) needs { Os } {
+    let folder = with<str>(h) { mut a => a.folder() }
+    let .Some(at) = address(folder) else { log(h, "command line: the folder's name is too long"); return }
+    // What a crash left behind.
+    if std.sys.Fs.exists("$folder/cli") ?? false { try { std.sys.Fs.remove("$folder/cli")? } catch { std.sys.IoError { .. } => log(h, "command line: couldn't clear the old socket") } }
+    let fd = Socket.socket(1, 1, 0)
+    if fd < 0 || Socket.bind(fd, at, 106) != 0 || Socket.wait_for(fd, 8) != 0 { log(h, "command line: couldn't open the socket"); return }
+    provide { std.mem.Arena } { let _ = Socket.chmod(std.ffi.CStr.from_str("$folder/cli") ?? c"", 0o600) }
+    let s = Socket.source(Socket.readable(), fd.to_u64(), 0, Kit.main_queue())
+    let does = Kit.plain_block() { called(h, fd) }
+    Socket.source_does(s, does)
+    objc.block_release(move does)
+    Socket.resume(s)
+}
+priv fn called(h: u64, on: i32) needs { Os } {
+    let fd = Socket.accept(on, 0, 0)
+    if fd < 0 { return }
+    patient(fd, 1)
+    let words = (try std.json.decode<Vec<str>>(std.text.from_utf8_slice(whole(fd, 1100000)) ?? "")).ok() ?? []
+    if words.is_empty() { answer_call(fd, false, "What?"); return }
+    match obey_words(h, fd, words) {
+        .Ok(said) => if said is .Some(s) { answer_call(fd, true, s) }
+        .Err(why) => answer_call(fd, false, why)
+    }
+}
+priv fn answer_call(fd: i32, ok: bool, words: str) needs { Os } { answer_raw(fd, ok, std.bytes.of_str(words)) }
+priv fn answer_raw(fd: i32, ok: bool, bytes: [u8]) needs { Os } {
+    put(fd, [if ok { 49u8 } else { 48u8 }])
+    put(fd, bytes)
+    let _ = Socket.close(fd)
+}
+/// Keeps a caller until there is something to say.
+priv fn wait_with(h: u64, fd: i32, want: Want, with_: str) needs { Os } {
+    let id = with<u32>(h) { mut a => let id = a.id(); a.callers.push(Caller { id, fd, want: want.clone(), with: with_.clone() }); id }
+    in_ms(WAITS, Kit.plain_block() {
+        let late = with<Option<i32>>(h) { mut a =>
+            let at = a.callers.find_index({ c => c.id == id }) ?? return .None
+            let c = (try a.callers.remove(at)).ok() ?? return .None
+            .Some(c.fd)
+        }
+        if late is .Some(l) { answer_call(l, false, "The other Mac didn't answer. Check that AutoPair is up to date there.") }
+    })
+}
+/// `false`: nobody waits for it.
+pub fn answer_callers(h: u64, want: Want, ok: bool, words: str) -> bool needs { Os } {
+    let all = with<Vec<i32>>(h) { mut a =>
+        let out = [c.fd for c in a.callers if c.want == want]
+        a.callers.retain({ c => c.want != want })
+        out
+    }
+    for fd in all { answer_call(fd, ok, words) }
+    !all.is_empty()
+}
+pub fn answer_bytes(h: u64, want: Want, bytes: [u8]) -> bool needs { Os } {
+    let all = with<Vec<i32>>(h) { mut a =>
+        let out = [c.fd for c in a.callers if c.want == want]
+        a.callers.retain({ c => c.want != want })
+        out
+    }
+    for fd in all { answer_raw(fd, true, bytes) }
+    !all.is_empty()
+}
+/// The windows of a Mac are here, or won't be.
+pub fn windows_known(h: u64, id: str) needs { Os } {
+    fill_windows(h, id)
+    let waiting = with<Vec<(i32, Want)>>(h) { mut a =>
+        let out = [(c.fd, c.want.clone()) for c in a.callers if c.with == id && (c.want is .Windows || c.want is .Window { .. })]
+        a.callers.retain({ c => !(c.with == id && (c.want is .Windows || c.want is .Window { .. })) })
+        out
+    }
+    if waiting.is_empty() { return }
+    let (name, list) = with<(str, Result<Vec<autopair.Shared>, str>)>(h) { mut a => (if a.trust.find(id) is .Some(t) { t.name.clone() } else { "It" }, a.net.windows_of(id)) }
+    for (fd, want) in waiting {
+        let all = match list { .Ok(all) => all.clone(), .Err(why) => { answer_call(fd, false, refusal(name, why)); continue } }
+        if want is .Window { words, hidden } {
+            match autopair.pick_shared(all, words) {
+                .Ok(w) => { wait_with(h, fd, .Looking, id); peek_at(h, id, w.id, hidden) }
+                .Err(why) => answer_call(fd, false, why)
+            }
+        } else { answer_call(fd, true, autopair.shared_list(all)) }
+    }
+}
+
+/// `Ok(None)`: the answer comes later.
+priv fn obey_words(h: u64, fd: i32, typed: Vec<str>) -> Result<Option<str>, str> needs { Os } {
+    let words = [w.clone() for w in typed if w == "-" || !w.starts_with("--") || typed[0] == "type"]
+    let looking = with<Option<(str, autopair.Size, bool)>>(h) { mut a => a.peek.looking() }
+    if words.is_empty() { return .Err("I don't know '${typed[0]}'. See: autopair help") }
+    let n = words.len()
+    match words[0] {
+        "status" => return .Ok(.Some(overview(h)))
+        "retry" => { tell(h, .Retry); return .Ok(.Some(with<str>(h) { mut a => a.status() })) }
+        "leave" => { stop_viewing(h, "stopped from the command line"); return .Ok(.Some("")) }
+        "windows" => {
+            let id = match which_mac(h, if n > 1 { words[1] } else { "" }) { .Ok(id) => id, .Err(why) => return .Err(why) }
+            wait_with(h, fd, .Windows, id)
+            ask_windows(h, id)
+            return .Ok(.None)
+        }
+        "peek" => {
+            let window: Option<str> = .None
+            let at = typed.find_index({ w => w == "--window" })
+            if at is .Some(i) {
+                if i + 1 >= typed.len() { return .Err("Which window? Its number or some of its words: autopair windows") }
+                window = .Some(typed[i + 1].clone())
+                words = [words[k].clone() for k in 0u64..n if words[k] != typed[i + 1]]
+            }
+            let id = match which_mac(h, if words.len() > 1 { words[1] } else { "" }) { .Ok(id) => id, .Err(why) => return .Err(why) }
+            if (with<bool>(h) { mut a => a.peek.viewed().is_some() }) { return .Err("This Mac already peeks. End that first: autopair leave") }
+            let hidden = typed.contains("--hidden")
+            if window is .Some(w) {
+                wait_with(h, fd, .Window { words: w, hidden }, id)
+                ask_windows(h, id)
+            } else {
+                wait_with(h, fd, .Looking, id)
+                peek_at(h, id, 0, hidden)
+            }
+            return .Ok(.None)
+        }
+        "screenshot" | "click" | "move" | "drag" | "scroll" | "type" | "key" => ()
+        _ => return .Err("I don't know '${words[0]}'. See: autopair help")
+    }
+    let .Some((_, size, _)) = looking else { return .Err("Not peeking at a Mac. Begin with: autopair peek --hidden") }
+    let held: u64 = 0
+    if typed.find_index({ w => w == "--hold" }) is .Some(i) && typed[0] != "type" {
+        let with_ = if i + 1 < typed.len() { typed[i + 1].clone() } else { "" }
+        words = [w.clone() for w in words if w != with_]
+        // The key doesn't matter, only what's held.
+        held = match autopair.chord("$with_+a") { .Some((_, flags)) => flags, .None => return .Err("I don't know '$with_'. Try cmd, shift, opt or ctrl, with + between them") }
+    }
+    let outside = "Say where, in pixels of the screenshot: X from 0 to ${size.w - 1}, Y from 0 to ${size.h - 1}"
+    match words[0] {
+        "screenshot" => {
+            wait_with(h, fd, .Picture, "")
+            // What was just clicked has to show first.
+            in_ms(SETTLES, Kit.plain_block() { drive(h, [autopair.Peeked.Snap]) })
+            return .Ok(.None)
+        }
+        "type" => {
+            if words.len() < 2 { return .Err("Type what?") }
+            drive(h, [autopair.Peeked.Type { text: std.text.join(typed[1..].to_vec(), " ") }])
+        }
+        "key" => {
+            let .Some((code, flags)) = autopair.chord(if words.len() > 1 { words[1] } else { "" }) else { return .Err("I don't know that key. Like: cmd+shift+t, return, escape, up") }
+            let all = holding(flags, true)
+            for down in [true, false] { all.push(autopair.Peeked.Key { code, down, flags }) }
+            for k in holding(flags, false) { all.push(k.clone()) }
+            drive(h, all)
+        }
+        "move" => {
+            let (x, y) = pixel(words, 1, size) ?? return .Err(outside)
+            drive(h, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x, y }])
+        }
+        "click" => {
+            let (x, y) = pixel(words, 1, size) ?? return .Err(outside)
+            let button: u8 = if typed.contains("--right") { 1 } else { 0 }
+            let all: Vec<autopair.Peeked> = [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x, y }]
+            for k in holding(held, true) { all.push(k.clone()) }
+            for clicks in 1u8..(if typed.contains("--double") { 3u8 } else { 2u8 }) {
+                for how in [autopair.MouseMove.Down, autopair.MouseMove.Up] { all.push(autopair.Peeked.Mouse { how, button, clicks, x, y }) }
+            }
+            for k in holding(held, false) { all.push(k.clone()) }
+            drive(h, all)
+        }
+        "drag" => {
+            let (x, y) = pixel(words, 1, size) ?? return .Err(outside)
+            let (to_x, to_y) = pixel(words, 3, size) ?? return .Err(outside)
+            drive(h, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x, y }, autopair.Peeked.Mouse { how: .Down, button: 0, clicks: 1, x, y }])
+            // At a hand's pace, or apps take it for a click.
+            for i in 1i64..11 {
+                let (now_x, now_y) = ((x.to_i64() + (to_x.to_i64() - x.to_i64()) * i / 10).to_u16(), (y.to_i64() + (to_y.to_i64() - y.to_i64()) * i / 10).to_u16())
+                in_ms(i.to_u64() * 20, Kit.plain_block() { drive(h, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x: now_x, y: now_y }]) })
+            }
+            in_ms(240, Kit.plain_block() { drive(h, [autopair.Peeked.Mouse { how: .Up, button: 0, clicks: 1, x: to_x, y: to_y }]); answer_call(fd, true, "") })
+            return .Ok(.None)
+        }
+        _ => {
+            let (x, y) = pixel(words, 1, size) ?? return .Err(outside)
+            let lines = std.text.parse_i64(if words.len() > 3 { words[3] } else { "" }) ?? return .Err("How many lines? Down, or up if it's negative")
+            let e = Media.scroll_event(0, 1, 2, (0 - std.num.clamp(lines, -1000, 1000)).to_i32(), 0, 0) ?? return .Err("macOS made no scroll")
+            defer Media.drop_ref(e)
+            let d = Media.event_bytes(0, e) ?? return .Err("macOS made no scroll")
+            let event = bytes_of(d)
+            Kit.drop(d)
+            drive(h, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x, y }, autopair.Peeked.Scroll { x, y, event }])
+        }
+    }
+    .Ok(.Some(""))
+}
+const SETTLES: u64 = 300
+priv fn holding(flags: u64, down: bool) -> Vec<autopair.Peeked> {
+    [autopair.Peeked.Key { code, down, flags: if down { flags & 0x1E002B } else { 0 } } for code in autopair.held_keys(flags)]
+}
+priv fn pixel(words: Vec<str>, at: u64, size: autopair.Size) -> Option<(u16, u16)> {
+    if at + 1 >= words.len() { return .None }
+    let x = std.text.parse_u64(words[at]) ?? return .None
+    let y = std.text.parse_u64(words[at + 1]) ?? return .None
+    .Some((autopair.on_line(x, size.w) ?? return .None, autopair.on_line(y, size.h) ?? return .None))
+}
+/// The trusted Mac somebody means. Without words, the only one there.
+priv fn which_mac(h: u64, words: str) -> Result<str, str> needs { Os } {
+    let all = with<Vec<(str, str, bool)>>(h) { mut a => [(t.id.clone(), t.name.clone(), a.net.found.any({ f => f.id == t.id })) for t in a.trust.trusted] }
+    if all.is_empty() { return .Err("This Mac has no other Macs yet. Pair one in AutoPair's Settings menu") }
+    let few = std.text.lower(words)
+    let meant = [m.clone() for m in all if std.text.lower(m.1).contains(few)]
+    if meant.is_empty() { return .Err("No Mac here is called '$words'. There is ${std.text.join([m.1.clone() for m in all], ", ")}") }
+    let there = [m.clone() for m in meant if m.2]
+    if there.is_empty() { return .Err("${meant[0].1} isn't reachable. It may be asleep, or AutoPair isn't open there") }
+    if there.len() > 1 { return .Err("Which Mac? ${std.text.join([m.1.clone() for m in there], ", ")}") }
+    .Ok(there[0].0.clone())
+}
+priv fn overview(h: u64) -> str needs { Os } {
+    with<str>(h) { mut a =>
+        let out: Vec<str> = ["This Mac: ${a.trust.me.name} (AutoPair ${bundle_info("CFBundleShortVersionString") ?? "without a version"})", "Handoff: ${a.status()}"]
+        for s in a.saved { out.push("  ${if s.name.is_empty() { s.address.clone() } else { s.name.clone() }}: ${if a.link(s.address).connected { "connected" } else { "not connected" }}") }
+        for t in a.trust.trusted { out.push("Other Mac: ${t.name}, ${if a.net.found.any({ f => f.id == t.id }) { "reachable" } else { "not reachable" }}") }
+        out.push("May peek at this Mac: ${if a.peek.allowed { "yes" } else { "no" }}")
+        if a.peek.looking() is .Some((id, size, hidden)) { out.push("Peeking at: ${if a.trust.find(id) is .Some(t) { t.name.clone() } else { id.clone() }}, ${size.text()}${if hidden { ", hidden" } else { "" }}") }
+        if a.peek.guest() is .Some(who) { out.push("Peeking at this Mac: $who") }
+        std.text.join(out, "\n")
+    }
+}

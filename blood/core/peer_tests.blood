@@ -92,3 +92,14 @@ test "messages survive the wire, and Swift's JSON is understood" {
     assert frame_length([0u8, 0, 0, 0]).is_none() && frame_length([0u8, 1, 0, 1]).is_none() && frame_length([0u8, 1, 0, 0]) == .Some(LONGEST)
     assert Message.read(std.bytes.of_str("{\"action\":1}")).is_none()
 }
+
+test "sealed words open with the same secret and nonce only" {
+    let one = Trusted { id: "a", name: "A", secret: [1u8 for _ in 0u64..32] }
+    let other = Trusted { id: "a", name: "A", secret: [2u8 for _ in 0u64..32] }
+    let sealed = one.seal("n", "Grüße") ?? ""
+    assert !sealed.contains("Gr")
+    assert one.unseal("n", sealed) == .Some("Grüße")
+    assert one.unseal("m", sealed).is_none()
+    assert other.unseal("n", sealed).is_none()
+    assert one.unseal("n", "nonsense").is_none()
+}

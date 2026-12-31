@@ -45,6 +45,76 @@ pub const PEEK_LONGEST: u64 = 33_554_432
     Spaces { current: u8, pictures: Vec<Vec<u8>> }
     ShowSpaces
     GoTo { space: u8 }
+    /// The window got another size here, so the one there gets it too.
+    Fit { size: Size }
+    /// Words to type, whatever keyboard it takes.
+    Type { text: str }
+    /// One picture that's sharp, as a PNG: asked for, and answered.
+    Snap
+    Snapped { png: Vec<u8> }
+}
+
+/// A window somebody could look at.
+@derive(Eq, Show, std.Json) pub struct Shared { pub id: u32, pub app: str, pub title: str }
+pub fn Shared.text(s: Shared) -> str { if s.title.is_empty() || s.title == s.app { s.app.clone() } else { "${s.app} — ${s.title}" } }
+/// The one somebody means by its number or some of its words. Otherwise, what to say.
+pub fn pick_shared(all: Vec<Shared>, words: str) -> Result<Shared, str> {
+    let few = std.text.lower(words)
+    let found = [w.clone() for w in all if std.text.show(w.id) == words]
+    if found.is_empty() { found = [w.clone() for w in all if std.text.lower(w.text()).contains(few)] }
+    if found.len() == 1 { return .Ok(found[0].clone()) }
+    if found.is_empty() { return .Err("No window there matches '$words'.") }
+    .Err("'$words' could be any of these. Use its number:\n${shared_list(found)}")
+}
+pub fn shared_list(all: Vec<Shared>) -> str { std.text.join(["${w.id}\t${w.app}\t${w.title}" for w in all], "\n") }
+
+/// What a guest asks for: `1400x900` is a screen, `window:7:1400x900` the window with that number.
+pub fn peek_wish(s: str) -> Option<(Size, u32)> {
+    let parts = std.text.split(s, ":")
+    if parts.len() == 1 { return .Some((Size.read(s) ?? return .None, 0)) }
+    if parts.len() != 3 || parts[0] != "window" { return .None }
+    let window = std.text.parse_u64(parts[1]) ?? return .None
+    if window == 0 || window > 0xFFFFFFFF { return .None }
+    .Some((Size.read(parts[2]) ?? return .None, window.to_u32()))
+}
+
+/// A key and what's held with it, from words like `cmd+shift+t`, as an American keyboard has them.
+pub fn chord(words: str) -> Option<(u16, u64)> {
+    let parts = std.text.split(std.text.lower(words), "+")
+    let flags: u64 = 0
+    for i in 0u64..parts.len() - 1 { flags = flags | (held(parts[i]) ?? return .None) }
+    let name = parts[parts.len() - 1]
+    let code = key_named(name) ?? return .None
+    // macOS sets these for the arrows by itself.
+    .Some((code, if code >= 123 && code <= 126 { flags | 0xA00000 } else { flags }))
+}
+priv fn held(name: str) -> Option<u64> {
+    match name { "cmd" | "command" => .Some(0x100008), "shift" => .Some(0x20002), "opt" | "option" | "alt" => .Some(0x80020), "ctrl" | "control" => .Some(0x40001), _ => .None }
+}
+/// The modifier keys behind these flags.
+pub fn held_keys(flags: u64) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for (bit, code) in [(0x40000u64, 59u16), (0x80000u64, 58u16), (0x20000u64, 56u16), (0x100000u64, 55u16)] { if flags & bit != 0 { out.push(code) } }
+    out
+}
+const KEYS: str = "a0 s1 d2 f3 h4 g5 z6 x7 c8 v9 b11 q12 w13 e14 r15 y16 t17 o31 u32 i34 p35 l37 j38 k40 n45 m46"
+priv fn key_named(name: str) -> Option<u16> {
+    if name.len() == 1 {
+        for one in std.text.split(KEYS, " ") { if one[0..1] == name { return .Some((std.text.parse_u64(one[1..]) ?? return .None).to_u16()) } }
+    }
+    match name {
+        "1" => .Some(18), "2" => .Some(19), "3" => .Some(20), "4" => .Some(21), "5" => .Some(23), "6" => .Some(22), "7" => .Some(26), "8" => .Some(28), "9" => .Some(25), "0" => .Some(29)
+        "=" | "plus" => .Some(24), "-" | "minus" => .Some(27), "]" => .Some(30), "[" => .Some(33), "'" => .Some(39), ";" => .Some(41), "\\" => .Some(42), "," => .Some(43), "/" => .Some(44), "." => .Some(47), "`" => .Some(50)
+        "return" | "enter" => .Some(36), "tab" => .Some(48), "space" => .Some(49), "delete" | "backspace" => .Some(51), "escape" | "esc" => .Some(53), "forwarddelete" => .Some(117)
+        "left" => .Some(123), "right" => .Some(124), "down" => .Some(125), "up" => .Some(126), "home" => .Some(115), "end" => .Some(119), "pageup" => .Some(116), "pagedown" => .Some(121)
+        "f1" => .Some(122), "f2" => .Some(120), "f3" => .Some(99), "f4" => .Some(118), "f5" => .Some(96), "f6" => .Some(97), "f7" => .Some(98), "f8" => .Some(100), "f9" => .Some(101), "f10" => .Some(109), "f11" => .Some(103), "f12" => .Some(111)
+        _ => .None
+    }
+}
+/// A pixel of the picture, in 65535ths. `None`: it's outside.
+pub fn on_line(at: u64, whole: u32) -> Option<u16> {
+    let most = whole.to_u64() - 1
+    if at > most { .None } else { .Some(((at * 65535 + most / 2) / most).to_u16()) }
 }
 
 pub fn Peeked.frame(p: Peeked) -> Vec<u8> {
@@ -71,6 +141,10 @@ pub fn Peeked.frame(p: Peeked) -> Vec<u8> {
         }
         .ShowSpaces => out.push_byte(10)
         .GoTo { space } => { out.push_byte(11); out.push_byte(space) }
+        .Fit { size } => { out.push_byte(12); out.push_u32_be(size.w); out.push_u32_be(size.h) }
+        .Type { text } => { out.push_byte(13); out.push_str(text) }
+        .Snap => out.push_byte(14)
+        .Snapped { png } => { out.push_byte(15); out.push_bytes(png) }
     }
     out.put_u32_be(0, (out.len() - 4).to_u32())
     std.bytes.Bytes.into_vec(move out)
@@ -119,6 +193,10 @@ pub fn Peeked.read(b: [u8]) -> Option<Peeked> {
         }
         10 => .Some(.ShowSpaces)
         11 => if r.len() != 1 { .None } else { .Some(.GoTo { space: r[0] }) }
+        12 => { if r.len() != 8 { return .None }; .Some(.Fit { size: Size.read("${number(r[0..4])}x${number(r[4..8])}") ?? return .None }) }
+        13 => .Some(.Type { text: std.text.from_utf8_slice(r) ?? return .None })
+        14 => if r.is_empty() { .Some(.Snap) } else { .None }
+        15 => .Some(.Snapped { png: r.to_vec() })
         _ => .None
     }
 }

@@ -5,7 +5,7 @@ The menu-bar app, all of it in [Blood](https://github.com/anomalyco/blood) 0.0.2
 | Folder | What's in it |
 |---|---|
 | `core/` | Every decision: `mac.blood` who gets the devices and when, `radio.blood` how a device is connected, paired and let go, `peer.blood` what trusted Macs say to each other, `settings.blood` what is remembered and what comes over from version 1, `peek.blood` what is said while one Mac peeks at another, `words.blood` the menu's words. No clock, no I/O. |
-| `app/` | macOS around it: AppKit menu, CoreGraphics and IOKit watchers, IOBluetooth, Network.framework, and for peeking ScreenCaptureKit and VideoToolbox (`peek.blood`, `media.blood`). No C or Swift. |
+| `app/` | macOS around it: AppKit menu, CoreGraphics and IOKit watchers, IOBluetooth, Network.framework, and for peeking ScreenCaptureKit and VideoToolbox (`peek.blood`, `media.blood`). `cli.blood` is the `autopair` command. No C or Swift. |
 | `scenes/` | What must come of it. `rules.blood` are the rules, `scenes_tests.blood` the scenes, `orders_tests.blood` plays everything that can happen in random orders. `world.blood` is a keyboard, a network and two Macs that run the real `core`. |
 
 ```sh
@@ -13,6 +13,7 @@ The menu-bar app, all of it in [Blood](https://github.com/anomalyco/blood) 0.0.2
 ./build.sh test             # tests, scenes, random orders, lints
 scenes/mistakes.sh          # breaks `core` on purpose; the scenes should notice
 node two-macs.mjs           # two copies of the app hand over a pretend keyboard over real Bonjour and TCP
+build/app help              # the `autopair` command; `--folder <folder>/<profile>` asks a pretending one
 build/app --look            # what it sees on this Mac: displays, docks, power
 ```
 

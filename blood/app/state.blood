@@ -36,6 +36,8 @@ pub struct App {
     pub ids: u32
     /// The last one ended by itself, and macOS started this one.
     pub crashed: bool
+    /// Whoever waits for an answer on the command line.
+    pub callers: Vec<Caller>
 }
 @derive(Copy) pub struct Pairing { pub call: u32, pub pairer: Obj }
 

@@ -8,13 +8,16 @@ pub struct Found { pub id: str, pub name: str, pub endpoint: Obj }
 pub struct Answer { pub from: str, pub text: str }
 /// One question to all trusted Macs.
 priv struct Round { id: u32, ask: Ask, left: u64, all: bool, any: bool, answers: Vec<Answer> }
-priv enum For { Round { round: u32, with: str }, Pairing { with: str, code: str, nonce: Vec<u8> }, Peek { with: str }, Incoming }
+priv enum For { Round { round: u32, with: str }, Pairing { with: str, code: str, nonce: Vec<u8> }, Peek { with: str }, Windows { with: str }, Incoming }
 priv struct Talk { id: u32, line: Obj, why: For, frame: Vec<u8>, reading: bool }
 /// A Mac that waits for us to let go.
 priv struct Waiting { ask: u32, talk: u32, from: str, devices: Vec<str> }
-pub struct Net { pub found: Vec<Found>, priv talks: Vec<Talk>, priv rounds: Vec<Round>, priv waiting: Vec<Waiting> }
+/// What another Mac's windows are, as far as we know.
+pub enum Listing { Asking, Here { all: Vec<autopair.Shared> }, Refused { why: str } }
+priv struct Listed { id: str, now: Listing, menu: Option<Obj> }
+pub struct Net { pub found: Vec<Found>, priv lists: Vec<Listed>, priv talks: Vec<Talk>, priv rounds: Vec<Round>, priv waiting: Vec<Waiting> }
 
-pub fn Net.new() -> Net { Net { found: [], talks: [], rounds: [], waiting: [] } }
+pub fn Net.new() -> Net { Net { found: [], lists: [], talks: [], rounds: [], waiting: [] } }
 
 pub const ANSWERS_WITHIN: u64 = 8000
 /// Asked while the Mac is held awake.
@@ -163,17 +166,47 @@ pub fn pair_mac(h: u64, id: str, code: str) needs { Os } {
     talk(h, e, m, .Pairing { with: id.clone(), code: code.clone(), nonce }, ANSWERS_WITHIN)
 }
 
-/// Asks a Mac to show its screen, on a display of this size.
-pub fn ask_to_peek(h: u64, id: str, size: autopair.Size) needs { Os } {
+/// Asks a Mac to show its screen or a window, of this size.
+pub fn ask_to_peek(h: u64, id: str, wish: str) needs { Os } {
     let nonce = random(16)
     let at = wall()
     let ready = with<Option<(Obj, autopair.Message)>>(h) { mut a =>
         let e = a.reach(id) ?? return .None
         let to = a.trust.find(id) ?? return .None
-        .Some((e, a.trust.say("peek", to, [size.text()], at, nonce)))
+        .Some((e, a.trust.say("peek", to, [wish.clone()], at, nonce)))
     }
     let .Some((e, m)) = ready else { peek_refused(h, id, "away"); return }
     talk(h, e, m, .Peek { with: id.clone() }, ANSWERS_WITHIN)
+}
+
+/// Asks a Mac which windows it has. `windows_known` hears the answer.
+pub fn ask_windows(h: u64, id: str) needs { Os } {
+    let nonce = random(16)
+    let at = wall()
+    let ready = with<Option<(Obj, autopair.Message)>>(h) { mut a =>
+        for l in a.net.lists { if l.id == id && l.now is .Asking { return .None } }
+        a.net.listed(id, .Asking)
+        let e = a.reach(id) ?? return .None
+        let to = a.trust.find(id) ?? return .None
+        .Some((e, a.trust.say("windows", to, [], at, nonce)))
+    }
+    if ready is .Some((e, m)) { talk(h, e, m, .Windows { with: id.clone() }, WANTS_WITHIN) }
+}
+priv fn Net.listed(mut n: Net, id: str, move now_: Listing) {
+    for l in mut n.lists { if l.id == id { l.now = move now_; return } }
+    n.lists.push(Listed { id: id.clone(), now: move now_, menu: .None })
+}
+/// The menu that shows them, to fill when they come. Gives back the one before.
+pub fn Net.shows(mut n: Net, id: str, menu: Obj) -> Option<Obj> {
+    for l in mut n.lists { if l.id == id { return std.mem.replace(mut l.menu, .Some(menu)) } }
+    n.lists.push(Listed { id: id.clone(), now: .Refused { why: "silent" }, menu: .Some(menu) })
+    .None
+}
+pub fn Net.menu_of(n: Net, id: str) -> Option<Obj> { for l in n.lists { if l.id == id { return l.menu } }; .None }
+/// The windows, or why there are none to show.
+pub fn Net.windows_of(n: Net, id: str) -> Result<Vec<autopair.Shared>, str> {
+    for l in n.lists { if l.id == id { return match l.now { .Here { all } => .Ok(all.clone()), .Refused { why } => .Err(why.clone()), .Asking => .Err("asking") } } }
+    .Err("asking")
 }
 
 // ── One connection ──────────────────────────────────────────────────────────
@@ -277,6 +310,19 @@ priv fn end(h: u64, id: u32, m: Option<autopair.Message>) needs { Os } {
             let parts = std.text.splitn(said ?? "peekRefused:silent", ":", 2)
             if parts[0] == "peeking" { start_viewing(h, other, parts[1]) } else { peek_refused(h, other, parts[1]) }
         }
+        .Windows { with: other } => {
+            let at = wall()
+            with<()>(h) { mut a =>
+                let listing: Listing = .Refused { why: "silent" }
+                if m is .Some(x) && x.senderID == other && a.trust.believes(x, "windowsResult", at) && a.trust.find(other) is .Some(them) {
+                    let no = x.addresses.clone() ?? []
+                    if !no.is_empty() { listing = .Refused { why: no[0].clone() } }
+                    else if them.unseal(x.nonce ?? "", x.diagnosticData ?? "") is .Some(words) && (try std.json.decode<Vec<autopair.Shared>>(words)).ok() is .Some(all) { listing = .Here { all } }
+                }
+                a.net.listed(other, move listing)
+            }
+            windows_known(h, other)
+        }
         .Pairing { with: other, code, nonce } => {
             let .Some(x) = m else { paired_mac(h, .Err(.ConnectionFailed)); return }
             let result = with<Result<autopair.Computer, autopair.PairError>>(h) { mut a => a.trust.paired(x, other, code, nonce) }
@@ -304,7 +350,7 @@ priv fn answer(h: u64, id: u32, line: Obj, m: autopair.Message) needs { Os } {
         return
     }
     let devices = m.addresses.clone() ?? []
-    let known = m.action == "release" || m.action == "ownershipQuery" || m.action == "diagnostics" || m.action == "peek"
+    let known = m.action == "release" || m.action == "ownershipQuery" || m.action == "diagnostics" || m.action == "peek" || m.action == "windows"
     if !known || !(with<bool>(h) { mut a => a.trust.believes(m, m.action, at) }) {
         log(h, "network: ignored a message we can't trust")
         end(h, id, .None)
@@ -323,6 +369,20 @@ priv fn answer(h: u64, id: u32, line: Obj, m: autopair.Message) needs { Os } {
         let (action, word) = match start_hosting(h, m.senderID, if devices.len() == 1 { devices[0] } else { "" }) { .Ok(name) => ("peeking", name), .Err(why) => ("peekRefused", why) }
         let nonce = random(16)
         let reply = with<Option<autopair.Message>>(h) { mut a => let to = a.trust.find(m.senderID) ?? return .None; .Some(a.trust.say(action, to, [word.clone()], at, nonce)) }
+        if reply is .Some(r) { send(line, r.frame() ?? [], h, id) } else { end(h, id, .None) }
+        return
+    }
+    if m.action == "windows" {
+        let nonce = random(16)
+        let (no, all) = match windows_for(h) { .Ok(all) => ("", std.json.encode(all)), .Err(why) => (why, "") }
+        let words: Vec<str> = []
+        if !no.is_empty() { words.push(no) }
+        let reply = with<Option<autopair.Message>>(h) { mut a =>
+            let to = a.trust.find(m.senderID) ?? return .None
+            let said = a.trust.say("windowsResult", to, words, at, nonce)
+            let sealed = to.seal(said.nonce ?? "", all)
+            .Some(autopair.Message { diagnosticData: sealed, ..said })
+        }
         if reply is .Some(r) { send(line, r.frame() ?? [], h, id) } else { end(h, id, .None) }
         return
     }
