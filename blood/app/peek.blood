@@ -592,7 +592,7 @@ priv fn tell_menus(h: u64, top: i64) needs { Os } {
     let .Some((x, _, w, _)) = window_place(Kit.at(all, n - 1)) else { return }
     let menus = (std.num.clamp(x + w - left, 0, 65535).to_u16(), top.to_u16())
     let to = with<Option<(u32, Obj)>>(h) { mut a => for g in mut a.peek.host { let l = g.line ?? return .None; if g.menus == menus { return .None }; g.menus = menus; return .Some((g.id, l)) }; .None }
-    if to is .Some((id, line)) { say_on(h, id, line, .Menus { wide: menus.0, tall: menus.1 }, false) }
+    if to is .Some((id, line)) { log(h, "peek: its menus reach ${menus.0}, ${menus.1} tall"); say_on(h, id, line, .Menus { wide: menus.0, tall: menus.1 }, false) }
 }
 /// Where a window is, from macOS itself: its app hears of a move only later.
 priv fn window_at(window: u32) -> Option<(i64, i64)> needs { Os } {
@@ -935,8 +935,8 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
         _ => ()
     }
     if !(with<bool>(h) { mut a => a.peek.hands }) {
-        // The pretend window has a title bar too.
-        if p is .Mouse { how: .Down, y, .. } && y < 3000 { let at = with<Option<(u32, Obj)>>(h) { mut a => for x in a.peek.host { if x.window != 0 { return .Some((x.id, x.line ?? return .None)) } }; .None }; if at is .Some((i, l)) { say_on(h, i, l, .Moving, false) } }
+        // The pretend window has a title bar too, below the menu bar.
+        if p is .Mouse { how: .Down, y, .. } && y > 2200 && y < 4800 { let at = with<Option<(u32, Obj)>>(h) { mut a => for x in a.peek.host { if x.window != 0 { return .Some((x.id, x.line ?? return .None)) } }; .None }; if at is .Some((i, l)) { say_on(h, i, l, .Moving, false) } }
         match p { .Picture { .. } => (), .Mouse { how: .Move, .. } => (), .Copied { text } => log(h, "peek: they copied $text"), .Key { code, down, flags } => log(h, "peek: key $code ${if down { "down" } else { "up" }} $flags"), .StartOver => start_over(h), .ShowSpaces => draw_spaces(h), .Type { text } => log(h, "peek: they typed $text"), .Snap => snap(h, id), .Fit { size } => { log(h, "peek: the window is ${size.text()} now"); drop_encoder(h); start_over(h); start_encoder(h, id, size) }, .GoTo { space } => log(h, "peek: they go to Space $space"), .Scroll { flags, numbers, .. } => if same_scroll(h, flags, numbers) is .Some(s) { log(h, "peek: they scroll by ${Media.event_number(s, 11)}, trackpad ${Media.event_number(s, 88)}"); Media.drop_ref(s) }, _ => log(h, "peek: they did something") }
         return
     }
