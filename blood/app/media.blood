@@ -220,6 +220,8 @@ pub extern service Media {
     @objc_class("NSButton") fn button_class() -> objc.ObjcClass
     @objc("buttonWithImage:target:action:") fn new_button(c: objc.ObjcClass, image: Obj, target: Obj, s: objc.ObjcSel) -> Obj
     @objc("setTextColor:") fn set_text_color(f: Obj, c: Obj)
+    /// 0: only the words.
+    @objc("setImagePosition:") fn set_image_place(b: Obj, n: u64)
     @objc("setBordered:") fn set_bordered(b: Obj, yes: bool)
     @objc("setContentTintColor:") fn set_tint(b: Obj, c: Obj)
     @objc_class("NSImageView") fn image_view_class() -> objc.ObjcClass
@@ -233,6 +235,7 @@ pub extern service Media {
     @objc("addSublayer:") fn add_layer(l: Obj, more: Obj)
     @objc("setAutoresizingMask:") fn set_layer_resizing(l: Obj, m: u32)
     @objc("makeKeyAndOrderFront:") fn to_front(w: Obj, s: Option<Obj>)
+    @objc("styleMask") fn style(w: Obj) -> u64
     @objc("toggleFullScreen:") fn toggle_full(w: Obj, s: Option<Obj>)
     @objc("close") fn close(w: Obj)
     @objc("center") fn center(w: Obj)

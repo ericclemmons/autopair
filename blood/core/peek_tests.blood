@@ -157,3 +157,17 @@ test "the three buttons of a window" {
     assert light_at(all, 80.0, 25.0).is_none()
     assert light_at([], 27.0, 25.0).is_none()
 }
+
+test "Disconnect stays in the window, and its words stay off the menus" {
+    for width in [660.0f64, 900.0, 1350.0, 1800.0] { for menus in [(0i64, 0i64), (83, 30), (480, 30), (640, 24), (1200, 37)] { for scale in [0.8f64, 1.0] {
+        let o = way_out(menus, scale, width)
+        assert o.x >= 0.0 && o.x + o.w < width && o.y >= 0.0
+        assert o.has(o.x + o.w / 2.0, o.y + o.h / 2.0) && !o.has(o.x - 5.0, o.y + 5.0) && !o.has(o.x + 5.0, 45.0)
+        assert !o.words || o.x > menus.0.to_f64() * scale
+    } } }
+    assert way_out((480, 30), 1.0, 1350.0).words && !way_out((640, 30), 1.0, 660.0).words
+}
+test "only the Mac's own shortcuts mean the full screen here" {
+    assert wants_full(3, CONTROL | COMMAND) && wants_full(3, 0x800000) && wants_full(3, CONTROL | COMMAND | 0x10000)
+    assert !wants_full(3, COMMAND) && !wants_full(3, 0) && !wants_full(3, CONTROL | COMMAND | OPTION) && !wants_full(4, CONTROL | COMMAND)
+}
