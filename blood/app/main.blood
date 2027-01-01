@@ -112,11 +112,11 @@ priv fn App.new(root: str, profile: str, title: str, real: bool, quiet: bool, sc
     if name.is_empty() { name = "Mac" }
     if !real { name = "$profile, $name" }
     let a = App {
-        root: root.clone(), profile: profile.clone(), title: title.clone(), real, quiet, delegate, icon, nw, power_root: 0, awake: autopair.Awake.new(), busy_id: 0, lid_words: ""
+        root: root.clone(), profile: profile.clone(), title: title.clone(), real, quiet, delegate, icon, nw, power_root: 0, awake: autopair.Awake.new()
         mac: autopair.Mac.new(s.trigger, [d.address.clone() for d in s.devices])
         trust: autopair.Trust.new(autopair.Computer { id: s.id.clone(), name }, s.trusted.clone())
         hardware: s.hardware.clone(), saved: s.devices.clone()
-        pretend: Pretend { display: false, dock: false, power: .Some(true), shut: false, paired: s.pretend_paired.clone(), deeds: [] }
+        pretend: Pretend { display: false, dock: false, power: .Some(true), shut: false, never_sleeps: false, paired: s.pretend_paired.clone(), deeds: [] }
         displays: external_displays(), attached: attached_hardware(), looks_until: 0
         net: Net.new(), peek: Peek { real: real || screen, hands: real || hands, ..Peek.new(s.peek ?? false) }, opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0, crashed: false, callers: []
     }

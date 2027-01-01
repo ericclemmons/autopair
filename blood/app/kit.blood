@@ -85,6 +85,7 @@ pub extern service Kit {
     @objc("processIdentifier") fn pid(a: Obj) -> i32
     @objc("terminate") fn ask_to_quit(a: Obj) -> bool
     fn signal(pid: i32, signal: i32) -> i32 = "kill"
+    fn uid() -> u32 = "getuid"
     fn shell(command: std.ffi.CStr) -> i32 = "system"
     fn create(path: std.ffi.CStr, mode: u32) -> i32 = "creat"
     fn point_at(fd: i32, to: i32) -> i32 = "dup2"
@@ -222,11 +223,6 @@ pub extern service Kit {
     fn main_loop() -> Obj = "CFRunLoopGetMain"
     fn add_source(loop_: Obj, source: Obj, mode: Obj) = "CFRunLoopAddSource"
     fn service(port: u32, move match_: Obj) -> u32 = "IOServiceGetMatchingService"
-    fn power_line(port: u32) -> u32 = "IOPMFindPowerManagement"
-    fn tell_power(line: u32, what: u32, @ptr input: [u64], inputs: u32, output: u64, mut outputs: u32) -> i32 = "IOConnectCallScalarMethod"
-    fn close_line(line: u32) -> i32 = "IOServiceClose"
-    fn hold(kind: Obj, level: u32, why: Obj, mut id: u32) -> i32 = "IOPMAssertionCreateWithName"
-    fn let_go(id: u32) -> i32 = "IOPMAssertionRelease"
     @objc_class("NSNotificationCenter") fn news_class() -> objc.ObjcClass
     @objc("defaultCenter") fn news(c: objc.ObjcClass) -> Obj
     @objc("addObserver:selector:name:object:") fn listen_for(c: Obj, me: Obj, s: objc.ObjcSel, name: Obj, from: Option<Obj>)

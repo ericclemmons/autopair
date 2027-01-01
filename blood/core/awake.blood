@@ -1,30 +1,34 @@
 /// Whether this Mac may sleep. Plugged in, it keeps running with its lid shut, for whoever sits at another Mac. On battery it does as macOS likes.
 namespace autopair
 
-@derive(Copy, Eq, Show) pub struct Lid { pub plugged: Option<bool>, pub shut: bool }
-@derive(Copy, Eq, Show) pub enum AwakeEffect {
-    /// Shutting the lid puts this Mac to sleep, or doesn't. Taken back while it's shut, macOS lets it sleep at once.
-    LidCounts(bool)
-    /// It doesn't sleep because nobody uses it, or may again.
-    Busy(bool)
+/// `never_sleeps`: macOS's own switch, `pmset disablesleep`. It needs a password once. The weaker ways that don't are forgotten as soon as a
+/// display comes or goes, and a shut Mac is asleep before anybody can say it again.
+@derive(Copy, Eq, Show) pub struct Lid { pub plugged: Option<bool>, pub shut: bool, pub never_sleeps: bool }
+@derive(Copy, Eq, Show) pub enum AwakeEffect { NeverSleep(bool), SleepNow }
+@derive(Copy) pub struct Awake {
+    pub said: Option<bool>
+    /// macOS doesn't let us, until somebody types their password.
+    pub refused: bool
 }
-@derive(Copy) pub struct Awake { pub lid_counts: Option<bool>, pub busy: bool }
-pub fn Awake.new() -> Awake { Awake { lid_counts: .None, busy: false } }
+pub fn Awake.new() -> Awake { Awake { said: .None, refused: false } }
 
 /// Again and again, and whenever the power changes.
 pub fn Awake.step(mut a: Awake, see: Lid) -> Vec<AwakeEffect> {
+    if a.refused { return [] }
     let plugged = see.plugged == .Some(true)
-    let out: Vec<AwakeEffect> = []
-    let busy = plugged && see.shut
-    if busy != a.busy { a.busy = busy; out.push(.Busy(busy)) }
-    // macOS and other apps change this too. Plugged in, we say it every time. On battery only once, as it may be somebody else's wish by then;
-    // at the start as well, in case the last AutoPair crashed.
-    if plugged || a.lid_counts != .Some(true) { a.lid_counts = .Some(!plugged); out.push(.LidCounts(!plugged)) }
-    out
+    // On battery we say it once, as it may be somebody else's wish by then. At the start as well, in case the last AutoPair crashed.
+    let first = a.said != .Some(plugged)
+    a.said = .Some(plugged)
+    if see.never_sleeps == plugged || !(plugged || first) { return [] }
+    if plugged { return [.NeverSleep(true)] }
+    // Shut before it was unplugged: macOS doesn't look at the lid again.
+    if see.shut { [.NeverSleep(false), .SleepNow] } else { [.NeverSleep(false)] }
 }
+pub fn Awake.was_refused(mut a: Awake) { a.refused = true }
+pub fn Awake.was_allowed(mut a: Awake) { a.refused = false; a.said = .None }
 /// AutoPair ends. With the lid shut that's an update, and the next one is about to start: sleeping now would get in its way.
 pub fn Awake.end(mut a: Awake, see: Lid) -> Vec<AwakeEffect> {
-    if see.shut || a.lid_counts != .Some(false) { return [] }
-    a.lid_counts = .Some(true)
-    [.LidCounts(true)]
+    if a.refused || see.shut || a.said != .Some(true) { return [] }
+    a.said = .Some(false)
+    [.NeverSleep(false)]
 }

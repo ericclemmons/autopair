@@ -238,10 +238,9 @@ async function lid({ a, until, stays }) {
   const last = () => a.log.match(/awake: .*/g)?.at(-1)
   await until("plugged in, the lid doesn't count", () => /stays awake when it's shut/.test(last()))
   await a.tell("lid:shut")
-  await until("shut, A stays awake", () => last() === "awake: shut and plugged in")
-  await stays("and goes on without a word", () => last() === "awake: shut and plugged in", 6)
+  await stays("shut, A stays awake", () => /stays awake when it's shut/.test(last()), 6)
   await a.tell("power:battery")
-  await until("unplugged, it may sleep", () => /on battery, this Mac sleeps/.test(last()))
+  await until("unplugged, it sleeps", () => /on battery, so it sleeps now/.test(last()))
   await a.tell("lid:open", "power:ac", "power:battery", "power:ac")
   await until("and back on its charger it stays awake again", () => /stays awake when it's shut/.test(last()))
 }

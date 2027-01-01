@@ -16,10 +16,6 @@ pub struct App {
     pub nw: Nw
     pub power_root: u32
     pub awake: autopair.Awake
-    /// What keeps the Mac busy, by macOS's number.
-    pub busy_id: u32
-    /// The last thing we wrote down about the lid.
-    pub lid_words: str
     pub mac: autopair.Mac
     pub trust: autopair.Trust
     pub hardware: Option<autopair.Hardware>

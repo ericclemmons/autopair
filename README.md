@@ -105,8 +105,10 @@ shows the same. Pictures and keys travel over TLS, under a new key for each conn
 from the secret the two Macs got when they were paired.
 
 While AutoPair runs, a Mac that's plugged in stays awake with its lid shut, with or without a
-monitor. On battery it sleeps as usual, also when you unplug it while it's shut. That needs no
-password, and choosing **Quit AutoPair** ends it.
+monitor. On battery it sleeps as usual, also when you unplug it while it's shut. macOS wants a
+password for that once: choose **Settings → Stay Awake With the Lid Shut, When Plugged In…**.
+The line is gone when there's nothing to allow. It lets you run `pmset -a disablesleep` with 0
+or 1 without a password, and nothing else (`/etc/sudoers.d/autopair`). **Quit AutoPair** ends it.
 
 ## From the command line
 
