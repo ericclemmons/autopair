@@ -15,8 +15,10 @@ pub struct Peek {
     pub lend: autopair.Lend, pub away: Option<Obj>, pub pane: Option<Obj>, pub pane_number: u32, pub pane_beside: bool
     /// Files the guest drags here, what we press on for it, and macOS's drags with their turns. `hand` is where the guest's pointer is.
     pub sending: Vec<str>, pub sorry: str, pub carry: autopair.Carry, pub bag: Vec<str>, pub source: Option<Obj>, pub source_events: Option<Obj>, pub dragging: bool, pub refuses: bool, pub drags: Vec<(u64, u32)>, pub hand: objc.CgPoint
+    /// Whether somebody here wants the lent app back; what tells of their clicks and keys; and whether they got it, so that it comes to the front.
+    pub claim: autopair.Claim, pub watcher: Option<Obj>, pub claimed: bool
     priv host: Vec<Host>, priv view: Vec<View> }
-pub fn Peek.new(allowed: bool) -> Peek { Peek { scrolls: (0, 0, 0), allowed, real: true, hands: true, lend: autopair.Lend.new(), away: .None, pane: .None, pane_number: 0, pane_beside: false, sending: [], sorry: "", carry: autopair.Carry.new(), bag: [], source: .None, source_events: .None, dragging: false, refuses: false, drags: [], hand: objc.CgPoint { x: 0.0, y: 0.0 }, host: [], view: [] } }
+pub fn Peek.new(allowed: bool) -> Peek { Peek { scrolls: (0, 0, 0), allowed, real: true, hands: true, lend: autopair.Lend.new(), away: .None, pane: .None, pane_number: 0, pane_beside: false, sending: [], sorry: "", carry: autopair.Carry.new(), claim: autopair.Claim.new(), watcher: .None, claimed: false, bag: [], source: .None, source_events: .None, dragging: false, refuses: false, drags: [], hand: objc.CgPoint { x: 0.0, y: 0.0 }, host: [], view: [] } }
 pub fn Peek.guest(p: Peek) -> Option<str> { for x in p.host { return .Some(x.who.clone()) }; .None }
 pub fn Peek.viewed(p: Peek) -> Option<str> { for v in p.view { return .Some(v.with.clone()) }; .None }
 priv fn Peek.hosts(p: Peek, id: u32) -> bool { p.host.any({ x => x.id == id }) }
@@ -358,6 +360,50 @@ priv fn show_window(h: u64, id: u32, window: u32) needs { Os } {
     }
     let size = with<autopair.Size>(h) { mut a => for x in a.peek.host { return x.size }; PANE }
     lend(h, .Want { window, size })
+    watch_for_claims(h)
+}
+/// Clicks and keys on this Mac itself, for as long as a window is lent.
+priv fn watch_for_claims(h: u64) needs { Os } {
+    if (with<bool>(h) { mut a => a.peek.claim = autopair.Claim.new(); a.peek.claimed = false; a.peek.watcher.is_some() }) { return }
+    let handler = Kit.accept_block { e => pressed_here(h, e) }
+    // Mouse buttons, keys, and Command let go.
+    let w = Media.on_events_elsewhere(Media.event_class(), (1 << 1) | (1 << 3) | (1 << 10) | (1 << 12), handler)
+    objc.block_release(move handler)
+    if w is .Some(x) { let _ = Kit.keep(x) }
+    with<()>(h) { mut a => a.peek.watcher = w }
+}
+priv fn pressed_here(h: u64, e: Obj) needs { Os } {
+    let .Some(raw) = Media.event_raw(e) else { return }
+    // What we do for the guest comes past here too. 41 is who made an event.
+    if Media.event_number(raw, 41) == Kit.pid(Kit.this_app(Kit.running_class())).to_i64() { return }
+    let kind = Media.event_kind(e)
+    let dock = (kind == 1 || kind == 3) && on_the_dock(Media.place_of(raw))
+    let front = lent_in_front(h)
+    let t = now()
+    if (with<bool>(h) { mut a => a.peek.claim.pressed(t, dock, front) }) { in_ms(1, Kit.plain_block() { give_back(h) }) }
+}
+priv fn on_the_dock(at: objc.CgPoint) -> bool needs { Os } {
+    let all = Media.all_elements()
+    defer Kit.drop(all)
+    let _ = Media.patience(all, 0.3f32)
+    let v: u64 = 0
+    if Media.element_at(all, at.x.to_f32(), at.y.to_f32(), mut v) != 0 || v == 0 { return false }
+    let e = Obj { raw: v }
+    defer Kit.drop(e)
+    let pid: i32 = 0
+    if Media.element_pid(e, mut pid) != 0 { return false }
+    if Kit.app_with(Kit.running_class(), pid) is .Some(a) { text(Kit.bundle_id(a)) == "com.apple.dock" } else { false }
+}
+priv fn lent_in_front(h: u64) -> bool needs { Os } {
+    let .Some(e) = away(h) else { return false }
+    let pid: i32 = 0
+    if Media.element_pid(e, mut pid) != 0 { return false }
+    if Kit.front_app(Kit.workspace(Kit.workspace_class())) is .Some(a) { Kit.pid(a) == pid } else { false }
+}
+/// Somebody here opened the app that's lent: it's theirs again.
+priv fn give_back(h: u64) needs { Os } {
+    with<()>(h) { mut a => a.peek.claimed = true }
+    stop_hosting(h, "the app was opened there")
 }
 @c_fn("ap_window_id") pub fn window_number_cb(element: u64) -> u32 {
     provide { std.Unsafe } { provide { Private, Os } {
@@ -450,6 +496,7 @@ priv fn lend_does(h: u64, x: autopair.LendEffect) -> Option<autopair.LendEvent> 
             if away(h) is .Some(e) {
                 put_window(e, spot.x.to_f64(), spot.y.to_f64(), spot.w.to_f64(), spot.h.to_f64())
                 if full { let _ = Media.element_set(e, ns("AXFullScreen"), Media.yes_no(Kit.number_class(), true)) }
+                if (with<bool>(h) { mut a => a.peek.claimed }) { bring_forward(e) }
             }
             .None
         }
@@ -822,6 +869,7 @@ priv fn peek_beat(h: u64, id: u32) needs { Os } {
     let .Some((line, beat, still, real)) = state else { return }
     if !real { made_up_picture(h, beat) } else if still { encode_last(h) }
     if real { send_pointer(h, id, line) }
+    if (with<bool>(h) { mut a => a.peek.claim.open(t) }) && lent_in_front(h) && (with<bool>(h) { mut a => a.peek.claim.wanted(t, true) }) { in_ms(1, Kit.plain_block() { give_back(h) }); return }
     if beat % 5 == 0 {
         let last = with<i64>(h) { mut a => for x in a.peek.host { return x.copies }; 0 }
         if copied_since(last, false) is .Some((count, words)) {
@@ -902,7 +950,7 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
         .Copied { text } => { let n = put_copied(text); with<()>(h) { mut a => for x in mut a.peek.host { x.copies = n } } }
         .LetGo => let_go(h)
         .Key { code, down, flags } => {
-            with<()>(h) { mut a => for x in mut a.peek.host { x.keys.retain({ k => k != code })
+            with<()>(h) { mut a => a.peek.claim.guest(); for x in mut a.peek.host { x.keys.retain({ k => k != code })
                 if autopair.is_modifier(code) { x.modifiers = flags } else if down { x.keys.push(code) }
                 // The guest swipes too.
                 if down && code >= 123 && code <= 126 && flags & 0x40000 != 0 { x.going = .None }
@@ -910,6 +958,7 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
             press(code, down, flags)
         }
         .Mouse { how, button, clicks, x, y } => {
+            if how != .Move { with<()>(h) { mut a => a.peek.claim.guest() } }
             let at = place(h, x, y)
             let held = with<Option<u8>>(h) { mut a =>
                 for s in mut a.peek.host {
@@ -1159,6 +1208,7 @@ pub fn stop_hosting(h: u64, why: str) needs { Os } {
     // Without it, the Mac's own screen is itself again.
     if x.made is .Some(d) { Kit.drop(d) }
     if x.window != 0 { lend(h, .End) }
+    if (with<Option<Obj>>(h) { mut a => std.mem.replace(mut a.peek.watcher, .None) }) is .Some(w) { Media.stop_events(Media.event_class(), w); Kit.drop(w) }
 }
 
 // ── Peeking ─────────────────────────────────────────────────────────────────

@@ -29,6 +29,8 @@ pub extern service Media {
     fn element_get(e: Obj, name: Obj, mut out: u64) -> i32 = "AXUIElementCopyAttributeValue"
     fn element_set(e: Obj, name: Obj, value: Obj) -> i32 = "AXUIElementSetAttributeValue"
     fn element_do(e: Obj, what: Obj) -> i32 = "AXUIElementPerformAction"
+    fn all_elements() -> Obj = "AXUIElementCreateSystemWide"
+    fn element_at(all: Obj, x: f32, y: f32, mut out: u64) -> i32 = "AXUIElementCopyElementAtPosition"
     fn element_pid(e: Obj, mut pid: i32) -> i32 = "AXUIElementGetPid"
     fn patience(e: Obj, seconds: f32) -> i32 = "AXUIElementSetMessagingTimeout"
     @objc("runningApplicationWithProcessIdentifier:") fn app_by_pid(c: objc.ObjcClass, pid: i32) -> Option<Obj>
@@ -241,6 +243,7 @@ pub extern service Media {
     // What is typed and clicked
     @objc_class("NSEvent") fn event_class() -> objc.ObjcClass
     @objc("addLocalMonitorForEventsMatchingMask:handler:") fn on_events(c: objc.ObjcClass, mask: u64, f: objc.ObjcBlock<fn(Obj) -> Option<Obj>>) -> Option<Obj>
+    @objc("addGlobalMonitorForEventsMatchingMask:handler:") fn on_events_elsewhere(c: objc.ObjcClass, mask: u64, f: objc.ObjcBlock<fn(Obj) -> ()>) -> Option<Obj>
     @objc("removeMonitor:") fn stop_events(c: objc.ObjcClass, m: Obj)
     @objc_block("repeatable") fn event_block(f: Obj -> Option<Obj>) -> objc.ObjcBlock<fn(Obj) -> Option<Obj>>
     @objc("type") fn event_kind(e: Obj) -> u64

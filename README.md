@@ -83,7 +83,8 @@ An app opens in a window of its own here, with the other Mac's menu bar on top. 
 that menu bar or by the app's title bar. The app's red, yellow and green buttons mean the window here: red ends
 the remote control, and the app stays open there. Resize it, and the window there gets the same size. For as
 long as you use it, that window is on a display of its own that nobody sees on the other Mac. Then it goes back
-to where it was. A pop-up menu that reaches beyond the window's edge is cut off.
+to where it was. A pop-up menu that reaches beyond the window's edge is cut off. Open the app on the Mac it's on,
+with a click on its icon in the Dock or with ⌘Tab, and it's back there at once: that ends the remote control.
 
 Drag files or a picture onto the window, or onto the Entire Screen, and they land where you let go, as if
 you had dragged them on that Mac. Up to 200 MB at once, and no folders.

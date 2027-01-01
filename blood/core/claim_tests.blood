@@ -1,0 +1,37 @@
+namespace autopair
+
+test "a click on the Dock takes a lent app back, in front or not" {
+    for front in [true, false] {
+        let c = Claim.new()
+        assert !c.pressed(1000, true, front)
+        assert c.wanted(1300, true)
+        assert !c.wanted(1300, false)
+    }
+}
+test "so does coming forward after any other click or key here" {
+    let c = Claim.new()
+    assert !c.pressed(1000, false, false)
+    assert !c.wanted(1100, false)
+    assert c.wanted(1400, true)
+    // Command-Tab: the app is there before the last key is up.
+    assert c.pressed(1400, false, true)
+}
+test "working in another app here, or typing with the lent one in front, takes nothing back" {
+    let c = Claim.new()
+    assert !c.pressed(1000, false, false)
+    assert !c.wanted(1400, false)
+    c = Claim.new()
+    assert !c.pressed(1000, false, true)
+    assert !c.wanted(1100, true)
+    assert !c.pressed(1200, false, true)
+}
+test "the guest brings the app forward, and it stays theirs" {
+    let c = Claim.new()
+    assert !c.wanted(1000, true) && !c.open(1000)
+    assert !c.pressed(1000, false, false)
+    c.guest()
+    assert !c.wanted(1100, true)
+    assert !c.pressed(2000, false, false)
+    assert c.open(4500) && !c.open(4501)
+    assert !c.wanted(4501, true)
+}

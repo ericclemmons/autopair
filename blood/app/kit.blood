@@ -83,6 +83,11 @@ pub extern service Kit {
     @objc("activateIgnoringOtherApps:") fn activate(a: Obj, yes: bool)
     @objc("run") fn run(a: Obj)
     @objc("processIdentifier") fn pid(a: Obj) -> i32
+    @objc("currentApplication") fn this_app(c: objc.ObjcClass) -> Obj
+    @objc("runningApplicationWithProcessIdentifier:") fn app_with(c: objc.ObjcClass, pid: i32) -> Option<Obj>
+    @objc_class("NSWorkspace") fn workspace_class() -> objc.ObjcClass
+    @objc("sharedWorkspace") fn workspace(c: objc.ObjcClass) -> Obj
+    @objc("frontmostApplication") fn front_app(w: Obj) -> Option<Obj>
     @objc("terminate") fn ask_to_quit(a: Obj) -> bool
     fn signal(pid: i32, signal: i32) -> i32 = "kill"
     fn uid() -> u32 = "getuid"
