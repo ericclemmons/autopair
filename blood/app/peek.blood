@@ -4,6 +4,8 @@ namespace app
 
 /// At most one of each: `host` while somebody looks at this Mac, `view` while we look at another.
 pub struct Peek {
+    /// Scrolls this time, as it can't be seen from outside where they get lost: noticed, over our window, and passed on or done.
+    pub scrolls: (u64, u64, u64)
     pub allowed: bool
     /// `false` while pretending: the pictures are made up.
     pub real: bool
@@ -12,7 +14,7 @@ pub struct Peek {
     /// The window that's lent to the guest, the element it is for Accessibility, and the screen it's on.
     pub lend: autopair.Lend, pub away: Option<Obj>, pub pane: Option<Obj>, pub pane_number: u32, pub pane_beside: bool
     priv host: Vec<Host>, priv view: Vec<View> }
-pub fn Peek.new(allowed: bool) -> Peek { Peek { allowed, real: true, hands: true, lend: autopair.Lend.new(), away: .None, pane: .None, pane_number: 0, pane_beside: false, host: [], view: [] } }
+pub fn Peek.new(allowed: bool) -> Peek { Peek { scrolls: (0, 0, 0), allowed, real: true, hands: true, lend: autopair.Lend.new(), away: .None, pane: .None, pane_number: 0, pane_beside: false, host: [], view: [] } }
 pub fn Peek.guest(p: Peek) -> Option<str> { for x in p.host { return .Some(x.who.clone()) }; .None }
 pub fn Peek.viewed(p: Peek) -> Option<str> { for v in p.view { return .Some(v.with.clone()) }; .None }
 priv fn Peek.hosts(p: Peek, id: u32) -> bool { p.host.any({ x => x.id == id }) }
@@ -418,6 +420,7 @@ priv fn lend_does(h: u64, x: autopair.LendEffect) -> Option<autopair.LendEvent> 
             .Some(where_it_is(h))
         }
         .Check => .Some(where_it_is(h))
+        .Front => { if away(h) is .Some(e) { bring_forward(e) }; .None }
         .Record { turn, size } => {
             let id = with<Option<u32>>(h) { mut a => for g in mut a.peek.host { g.turn = turn; g.size = size; g.whole = true; return .Some(g.id) }; .None }
             if id is .Some(i) { find_screen(h, i, 0) }
@@ -511,6 +514,17 @@ priv fn put_window(element: Obj, x: f64, y: f64, w: f64, h: f64) needs { Os } {
         let _ = Media.element_set(element, ns("AXSize"), s)
         Kit.drop(s)
     }
+}
+/// The window first, or macOS shows the Space of another one of its app.
+priv fn bring_forward(window: Obj) needs { Os } {
+    let yes = Media.yes_no(Kit.number_class(), true)
+    let _ = Media.element_set(window, ns("AXMain"), yes)
+    let _ = Media.element_do(window, ns("AXRaise"))
+    let pid: i32 = 0
+    if Media.element_pid(window, mut pid) != 0 { return }
+    let app = Media.app_element(pid)
+    let _ = Media.element_set(app, ns("AXFrontmost"), yes)
+    Kit.drop(app)
 }
 priv fn drop_encoder(h: u64) needs { Os } {
     if (with<Option<Obj>>(h) { mut a => for x in mut a.peek.host { return std.mem.replace(mut x.encoder, .None) }; .None }) is .Some(e) { Media.end_encoder(e); Media.drop_ref(e) }
@@ -805,6 +819,7 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
             click(how, if how == .Move { held } else { .Some(button) }, clicks, at, held_modifiers(h))
         }
         .Scroll { x, y, event } => {
+            with<()>(h) { mut a => a.peek.scrolls.0 += 1 }
             let d = Media.bytes_object(Kit.ns_data_class(), event, event.len())
             let .Some(e) = Media.event_from(0, d) else { return }
             // Nothing but a scroll comes in this way. A new one: the old one names a window of the other Mac, and apps drop it for that.
@@ -813,12 +828,26 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
                 Media.set_event_flags(s, Media.event_flags_of(e))
                 Media.set_event_place(s, place(h, x, y))
                 Media.post(0, s)
+                with<()>(h) { mut a => a.peek.scrolls.2 += 1 }
+                let at = Media.place_of(s)
+                note_scroll(h, "done", s, at.x.to_i64(), at.y.to_i64())
                 Media.drop_ref(s)
             }
             Media.drop_ref(e)
         }
         _ => ()
     }
+}
+
+/// The first few, in full.
+priv fn note_scroll(h: u64, what: str, e: Obj, x: i64, y: i64) needs { Os } {
+    if (with<u64>(h) { mut a => a.peek.scrolls.2 }) > 4 { return }
+    let n = [Media.event_number(e, f) for f in [88u32, 96, 99, 123, 137]]
+    log(h, "peek: scroll $what at $x,$y: trackpad ${n[0]}, by ${n[1]}, gesture ${n[2]}, momentum ${n[3]}, natural ${n[4]}")
+}
+priv fn count_scrolls(h: u64) needs { Os } {
+    let (all, ours, done) = with<(u64, u64, u64)>(h) { mut a => std.mem.replace(mut a.peek.scrolls, (0, 0, 0)) }
+    if all > 0 { log(h, "peek: scrolls: $all noticed, $ours over the window, $done passed on") }
 }
 
 /// One letter at a time, whatever the keyboard has.
@@ -998,6 +1027,7 @@ pub fn stop_hosting(h: u64, why: str) needs { Os } {
     let .Some(x) = with<Option<Host>>(h) { mut a => if a.peek.host.is_empty() { .None } else { (try a.peek.host.remove(0)).ok() } } else { return }
     if x.awake is .Some(t) { Media.end_activity(Kit.process(Kit.process_class()), t); Kit.drop(t) }
     for key in x.lent { let _ = Media.turn_shortcut(key, false) }
+    count_scrolls(h)
     log(h, "peek: ${x.who} stopped looking after ${x.sent} pictures: $why")
     if x.stream is .Some(s) { end_stream(s) }
     if x.encoder is .Some(e) { Media.end_encoder(e); Media.drop_ref(e) }
@@ -1427,8 +1457,11 @@ priv fn go_to(h: u64, id: u32, line: Obj, space: u64) needs { Os } {
 
 /// Sends what is typed and clicked in the window. `false` leaves it to macOS.
 priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
+    let scroll = Media.event_kind(e) == 22
+    if scroll { with<()>(h) { mut a => a.peek.scrolls.0 += 1 } }
     let .Some(there) = Media.event_window(e) else { return false }
     if there != w { return false }
+    if scroll { with<()>(h) { mut a => a.peek.scrolls.1 += 1 } }
     let state = with<Option<(Obj, autopair.Size, Option<Obj>, bool)>>(h) { mut a => for v in a.peek.view { if v.id == id { return .Some((v.line ?? return .None, v.size, v.pointer, v.held)) } }; .None }
     let .Some((line, size, pointer, held)) = state else { return false }
     let kind = Media.event_kind(e)
@@ -1478,6 +1511,8 @@ priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
         let event = bytes_of(d)
         Kit.drop(d)
         say_on(h, id, line, .Scroll { x, y, event }, false)
+        with<()>(h) { mut a => a.peek.scrolls.2 += 1 }
+        note_scroll(h, "sent", raw, x.to_i64(), y.to_i64())
         return true
     }
     let button: u8 = if kind == 1 || kind == 2 || kind == 5 || kind == 6 { 0 } else if kind == 3 || kind == 4 || kind == 7 { 1 } else { std.num.clamp(Media.event_button(e), 0, 31).to_u8() }
@@ -1535,6 +1570,7 @@ pub fn stop_viewing(h: u64, why: str) needs { Os } {
 }
 priv fn close_view(h: u64, why: str) -> Option<str> needs { Os } {
     let .Some(v) = with<Option<View>>(h) { mut a => if a.peek.view.is_empty() { .None } else { (try a.peek.view.remove(0)).ok() } } else { return .None }
+    count_scrolls(h)
     log(h, "peek: stopped looking at ${v.name} after ${v.shown} pictures: $why")
     if v.events is .Some(m) { Media.stop_events(Media.event_class(), m); Kit.drop(m) }
     for x in v.waits { Kit.drop(x) }

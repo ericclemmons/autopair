@@ -28,6 +28,8 @@ pub extern service Media {
     fn app_element(pid: i32) -> Obj = "AXUIElementCreateApplication"
     fn element_get(e: Obj, name: Obj, mut out: u64) -> i32 = "AXUIElementCopyAttributeValue"
     fn element_set(e: Obj, name: Obj, value: Obj) -> i32 = "AXUIElementSetAttributeValue"
+    fn element_do(e: Obj, what: Obj) -> i32 = "AXUIElementPerformAction"
+    fn element_pid(e: Obj, mut pid: i32) -> i32 = "AXUIElementGetPid"
     fn patience(e: Obj, seconds: f32) -> i32 = "AXUIElementSetMessagingTimeout"
     @objc("runningApplicationWithProcessIdentifier:") fn app_by_pid(c: objc.ObjcClass, pid: i32) -> Option<Obj>
     @objc("activationPolicy") fn policy(a: Obj) -> i64
@@ -215,6 +217,7 @@ pub extern service Media {
     fn scroll_event(source: u64, units: u32, wheels: u32, a: i32, b: i32, c: i32) -> Option<Obj> = "CGEventCreateScrollWheelEvent2"
     fn set_event_flags(e: Obj, f: u64) = "CGEventSetFlags"
     fn set_event_place(e: Obj, move p: objc.CgPoint) = "CGEventSetLocation"
+    fn place_of(e: Obj) -> objc.CgPoint = "CGEventGetLocation"
     fn set_event_number(e: Obj, field: u32, n: i64) = "CGEventSetIntegerValueField"
     fn key_event(source: u64, code: u16, down: bool) -> Option<Obj> = "CGEventCreateKeyboardEvent"
     fn mouse_event(source: u64, kind: u32, move p: objc.CgPoint, button: u32) -> Option<Obj> = "CGEventCreateMouseEvent"

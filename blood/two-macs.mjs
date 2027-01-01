@@ -210,6 +210,7 @@ async function commands({ a, b, until }) {
   await says("status names both", ["status"], (s) => /This Mac: A.*Other Mac: B.*, reachable/s.test(s))
   await says("B hasn't allowed it, for windows", ["windows"], (s) => s.includes("Allow Remote Control"), false)
   await says("nor for its screen", ["peek", "--hidden"], (s) => s.includes("Allow Remote Control"), false)
+  await says("the diagnostics of both", ["diagnostics"], (s) => s.includes("===== A (This Mac) =====") && /===== B.* =====/.test(s))
   await b.tell("peeking:on")
   await says("A lists B's windows", ["windows", "b,"], (s) => s === "7\tPretend App\tPretend Window")
   if (b.log.includes("Pretend Window")) throw new Error("window titles are in the diagnostics")

@@ -37,6 +37,8 @@ namespace autopair
     /// Put the window into the corner of its screen, this big.
     Fill { size: Size }
     Check
+    /// In front, with the keyboard: a guest expects that of a window they opened.
+    Front
     Record { turn: u32, size: Size }
     /// Go on recording, but this much.
     Reframe { size: Size }
@@ -217,6 +219,7 @@ priv fn Lend.placed(mut l: Lend, now: u64, size: Size, there: bool) {
     }
     l.framed = .Some(size)
     l.tries = 0
+    l.out.push(.Front)
     l.record()
 }
 priv fn Lend.record(mut l: Lend) {

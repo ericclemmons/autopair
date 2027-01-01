@@ -11,6 +11,8 @@ priv struct Stage_ {
     now: u64, lend: autopair.Lend, panes: Vec<Pane>
     /// The window `core` has hold of.
     held: Option<u64>
+    /// The one in front. `None`: another app.
+    front: Option<u64>
     /// When the screen is there. `None`: no screen.
     screen: Option<u64>, slow: u64
     /// The recording that runs, how much it takes, and answers on their way.
@@ -67,8 +69,11 @@ priv fn Stage_.does(mut s: Stage_, x: autopair.LendEffect) -> Option<autopair.Le
             if !s.panes[i].open { return .Some(.Gone) }
             .Some(.Placed { size: s.panes[i].size, there: s.panes[i].corner })
         }
+        .Front => { s.front = s.held; .None }
         .Record { turn, size } => {
             s.rule("one recording at a time", s.films.is_none())
+            // What 2.0.10 got wrong: the menu bar above 1Password was Dia's.
+            s.rule("a window the guest opens is in front", s.held.is_some() && s.front == s.held)
             s.rule("nothing but the window is recorded", if s.held is .Some(i) { s.panes[i].size == size && s.panes[i].corner } else { false })
             s.records += 1
             let ok = s.records > s.fail_records
@@ -86,7 +91,7 @@ priv fn Stage_.does(mut s: Stage_, x: autopair.LendEffect) -> Option<autopair.Le
             }
             .None
         }
-        .Release => { s.held = .None; .None }
+        .Release => { s.held = .None; s.front = .None; .None }
         .DropScreen => { s.rule("the recording ends before its screen goes", s.films.is_none()); s.screen = .None; .None }
         .Over { .. } => { s.overs += 1; s.want = .None; .None }
     }
@@ -131,7 +136,7 @@ priv fn Stage_.turn(mut s: Stage_, t: Turn) {
 priv fn stage(slow: u64, fail_make: u64, fail_records: u64, lose_window: u64) -> Stage_ {
     Stage_ {
         now: 1000, lend: autopair.Lend.new(), panes: [Pane { spot, open: true, lent: false, size: autopair.Size { w: 1100, h: 700 }, corner: false } for spot in LAPTOP]
-        held: .None, screen: .None, slow, films: .None, coming: [], want: .None, wanted_at: 1000, makes: 0, records: 0, fail_make, fail_records, lose_window, seeks: 0
+        held: .None, front: .None, screen: .None, slow, films: .None, coming: [], want: .None, wanted_at: 1000, makes: 0, records: 0, fail_make, fail_records, lose_window, seeks: 0
         broken: [], overs: 0, shown: 0, reframed: 0, back_in_full: false
     }
 }

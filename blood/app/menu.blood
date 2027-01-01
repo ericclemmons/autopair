@@ -532,6 +532,7 @@ pub fn collected(h: u64, answers: Vec<Answer>) needs { Os } {
     for a in sorted { out = "$out\n\n===== ${a.from} =====\n${a.text}" }
     let names = std.text.join([a.from.clone() for a in sorted], ", ")
     log(h, "collected: This Mac, $names, ${out.len()} bytes")
+    if answer_callers(h, .Diagnostics, true, out) { return }
     if (with<bool>(h) { mut a => a.quiet }) { return }
     let p = Kit.pasteboard(Kit.pasteboard_class())
     let _ = Kit.clear_pasteboard(p)
