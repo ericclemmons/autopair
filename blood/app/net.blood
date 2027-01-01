@@ -8,7 +8,7 @@ pub struct Found { pub id: str, pub name: str, pub endpoint: Obj }
 pub struct Answer { pub from: str, pub text: str }
 /// One question to all trusted Macs.
 priv struct Round { id: u32, ask: Ask, left: u64, all: bool, any: bool, answers: Vec<Answer> }
-priv enum For { Round { round: u32, with: str }, Pairing { with: str, code: str, nonce: Vec<u8> }, Peek { with: str, view: u32 }, Windows { with: str }, Incoming }
+priv enum For { Round { round: u32, with: str }, Pairing { with: str, code: str, nonce: Vec<u8> }, Peek { with: str, view: u32 }, Windows { with: str }, Icon { of: autopair.Launcher }, Incoming }
 priv struct Talk { id: u32, line: Obj, why: For, frame: Vec<u8>, reading: bool }
 /// A Mac that waits for us to let go.
 priv struct Waiting { ask: u32, talk: u32, from: str, devices: Vec<str> }
@@ -202,6 +202,18 @@ pub fn ask_windows(h: u64, id: str) needs { Os } {
     }
     if ready is .Some((e, m)) { talk(h, e, m, .Windows { with: id.clone() }, WANTS_WITHIN) }
 }
+/// Asks a Mac for an app's icon. Its launcher is made when it's here, or without it.
+pub fn ask_icon(h: u64, l: autopair.Launcher) needs { Os } {
+    let nonce = random(16)
+    let at = wall()
+    let ready = with<Option<(Obj, autopair.Message)>>(h) { mut a =>
+        if a.net.talks.any({ t => if t.why is .Icon { of } { of == l } else { false } }) { return .None }
+        let e = a.reach(l.mac) ?? return .None
+        let to = a.trust.find(l.mac) ?? return .None
+        .Some((e, a.trust.say("icon", to, [l.app.clone()], at, nonce)))
+    }
+    if ready is .Some((e, m)) { talk(h, e, m, .Icon { of: l.clone() }, WANTS_WITHIN) }
+}
 /// `true`: we're asking already.
 priv fn Net.asks(mut n: Net, id: str) -> bool {
     for l in mut n.lists { if l.id == id { return std.mem.replace(mut l.asking, true) } }
@@ -338,7 +350,8 @@ priv fn end(h: u64, id: u32, m: Option<autopair.Message>) needs { Os } {
         }
         .Windows { with: other } => {
             let at = wall()
-            with<()>(h) { mut a =>
+            let changed = with<bool>(h) { mut a =>
+                let was = a.net.windows_of(other)
                 let listing: Listing = .Refused { why: "silent" }
                 if m is .Some(x) && x.senderID == other && a.trust.believes(x, "windowsResult", at) && a.trust.find(other) is .Some(them) {
                     let no = x.addresses.clone() ?? []
@@ -346,8 +359,19 @@ priv fn end(h: u64, id: u32, m: Option<autopair.Message>) needs { Os } {
                     else if them.unseal(x.nonce ?? "", x.diagnosticData ?? "") is .Some(words) && (try std.json.decode<Vec<autopair.Shared>>(words)).ok() is .Some(all) { listing = .Here { all } }
                 }
                 a.net.listed(other, move listing)
+                was != a.net.windows_of(other)
             }
-            windows_known(h, other)
+            windows_known(h, other, changed)
+        }
+        .Icon { of } => {
+            let at = wall()
+            let png = with<Vec<u8>>(h) { mut a =>
+                let .Some(x) = m else { return [] }
+                if x.senderID != of.mac || !a.trust.believes(x, "iconResult", at) { return [] }
+                let them = a.trust.find(of.mac) ?? return []
+                autopair.unb64(them.unseal(x.nonce ?? "", x.diagnosticData ?? "") ?? return []) ?? []
+            }
+            make_launcher(h, of, png)
         }
         .Pairing { with: other, code, nonce } => {
             let .Some(x) = m else { paired_mac(h, .Err(.ConnectionFailed)); return }
@@ -376,7 +400,7 @@ priv fn answer(h: u64, id: u32, line: Obj, m: autopair.Message) needs { Os } {
         return
     }
     let devices = m.addresses.clone() ?? []
-    let known = m.action == "release" || m.action == "ownershipQuery" || m.action == "diagnostics" || m.action == "peek" || m.action == "windows"
+    let known = m.action == "release" || m.action == "ownershipQuery" || m.action == "diagnostics" || m.action == "peek" || m.action == "windows" || m.action == "icon"
     if !known || !(with<bool>(h) { mut a => a.trust.believes(m, m.action, at) }) {
         log(h, "network: ignored a message we can't trust")
         end(h, id, .None)
@@ -395,6 +419,19 @@ priv fn answer(h: u64, id: u32, line: Obj, m: autopair.Message) needs { Os } {
         let (action, word) = match start_hosting(h, m.senderID, if devices.len() == 1 { devices[0] } else { "" }) { .Ok(name) => ("peeking", name), .Err(why) => ("peekRefused", why) }
         let nonce = random(16)
         let reply = with<Option<autopair.Message>>(h) { mut a => let to = a.trust.find(m.senderID) ?? return .None; .Some(a.trust.say(action, to, [word.clone()], at, nonce)) }
+        if reply is .Some(r) { send(line, r.frame() ?? [], h, id) } else { end(h, id, .None) }
+        return
+    }
+    if m.action == "icon" {
+        let nonce = random(16)
+        let png = if devices.len() == 1 { icon_for(h, devices[0]) } else { [] }
+        let reply = with<Option<autopair.Message>>(h) { mut a =>
+            let to = a.trust.find(m.senderID) ?? return .None
+            let said = a.trust.say("iconResult", to, [], at, nonce)
+            let sealed = to.seal(said.nonce ?? "", autopair.b64(png))
+            .Some(autopair.Message { diagnosticData: sealed, ..said })
+        }
+        // Too big to send: the launcher gets our icon.
         if reply is .Some(r) { send(line, r.frame() ?? [], h, id) } else { end(h, id, .None) }
         return
     }

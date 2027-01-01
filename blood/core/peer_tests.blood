@@ -89,7 +89,7 @@ test "messages survive the wire, and Swift's JSON is understood" {
     let swift = "{\"action\":\"release\",\"addresses\":[\"b0-aa\"],\"authentication\":\"x\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw==\",\"senderID\":\"MAC-A\",\"senderName\":\"Eric’s Mac \\/ 1\",\"timestamp\":1800000000}"
     let .Some(read) = Message.read(std.bytes.of_str(swift)) else { assert false; return }
     assert read.senderName == "Eric’s Mac / 1" && read.timestamp == .Some(NOW) && read.error.is_none()
-    assert frame_length([0u8, 0, 0, 0]).is_none() && frame_length([0u8, 1, 0, 1]).is_none() && frame_length([0u8, 1, 0, 0]) == .Some(LONGEST)
+    assert frame_length([0u8, 0, 0, 0]).is_none() && frame_length([0u8, 4, 0, 1]).is_none() && frame_length([0u8, 4, 0, 0]) == .Some(LONGEST)
     assert Message.read(std.bytes.of_str("{\"action\":1}")).is_none()
 }
 

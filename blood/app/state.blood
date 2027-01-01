@@ -40,6 +40,8 @@ pub struct App {
     pub crashed: bool
     /// Whoever waits for an answer on the command line.
     pub callers: Vec<Caller>
+    /// Whether the other Macs' apps get launchers here; and which were opened, until we know their windows: the Mac and the app.
+    pub launchers: bool, pub launching: Vec<(str, str)>
 }
 @derive(Copy) pub struct Pairing { pub call: u32, pub pairer: Obj }
 
@@ -225,7 +227,7 @@ pub fn save(h: u64) needs { Os } {
     let (path, text) = with<(str, str)>(h) { mut a =>
         let s = autopair.Settings {
             id: a.trust.me.id.clone(), trigger: a.mac.kind, hardware: a.hardware.clone(), devices: a.saved.clone(), trusted: a.trust.trusted.clone()
-            peek: if a.peek.allowed { .Some(true) } else { .None }, pretend_paired: a.pretend.paired.clone()
+            peek: if a.peek.allowed { .Some(true) } else { .None }, launchers: if a.launchers { .None } else { .Some(false) }, pretend_paired: a.pretend.paired.clone()
         }
         ("${a.folder()}/settings.json", std.json.encode(s))
     }

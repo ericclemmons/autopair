@@ -1,0 +1,72 @@
+/// Small apps on this Mac, one for every app that's open on the other one, so that Raycast and Spotlight find them.
+/// Opening one tells AutoPair what to show. Here is what there should be and what's in them; `app/launch.blood` makes them.
+namespace autopair
+
+/// What a launcher opens. No `app`: the entire screen. It's also in the launcher itself, so AutoPair knows its own ones again.
+/// `runs`: the AutoPair it was made by, which may move.
+@derive(Eq, Show, std.Json) pub struct Launcher { pub mac: str, pub from: str, pub app: str, pub runs: str }
+
+/// Its name, and that of its file.
+pub fn Launcher.name(l: Launcher) -> str {
+    let raw = if l.app.is_empty() { "${l.from} Screen" } else { "${shortened(l.app, 60)} on ${l.from}" }
+    let out = std.bytes.Bytes.new()
+    // A slash or a colon would mean a folder, and a dot at the beginning hides it.
+    let begun = false
+    for b in std.bytes.of_str(raw) {
+        begun = begun || (b > 32 && b != 46)
+        out.push_byte(if !begun { 32 } else if b == 47 || b == 58 { 45 } else if b < 32 { 32 } else { b })
+    }
+    std.text.trim(std.text.from_utf8_slice(out.view_of()) ?? "AutoPair")
+}
+/// One for each app, however many windows it has, and one for the screen.
+pub fn launchers(mac: str, from: str, runs: str, all: [Shared]) -> Vec<Launcher> {
+    let out = [Launcher { mac: mac.clone(), from: from.clone(), app: "", runs: runs.clone() }]
+    for w in all {
+        if w.app.is_empty() || out.any({ l => l.app == w.app }) { continue }
+        out.push(Launcher { mac: mac.clone(), from: from.clone(), app: w.app.clone(), runs: runs.clone() })
+    }
+    out
+}
+/// Of an app's windows, the one that's open here already, or else the one that's in front there.
+pub fn window_of(all: [Shared], app: str, open: Vec<u32>) -> Option<u32> {
+    let its = [w.id for w in all if w.app == app]
+    for id in its { if open.contains(id) { return .Some(id) } }
+    if its.is_empty() { .None } else { .Some(its[0]) }
+}
+
+/// For a shell, whatever is in it.
+pub fn shell_word(s: str) -> str { "'${std.text.replace(s, "'", "'\\''")}'" }
+/// Nothing to compile or to sign. If nobody answers, AutoPair isn't open.
+/// `folder`: of a pretending AutoPair.
+pub fn Launcher.script(l: Launcher, folder: Option<str>) -> str {
+    let asks = "${shell_word(l.runs)} cli ${if folder is .Some(f) { "--folder ${shell_word(f)} " } else { "" }}launch ${shell_word(l.mac)} ${shell_word(l.app)}"
+    "#!/bin/sh\n$asks && exit\nopen -g -b com.ericclemmons.AutoPair\nfor i in 1 2 3 4 5 6 7 8; do sleep 1; $asks && exit; done\n"
+}
+priv fn xml(s: str) -> str { std.text.replace(std.text.replace(std.text.replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;") }
+/// Without its architectures, macOS would want to install Rosetta for a script.
+pub fn Launcher.plist(l: Launcher) -> str {
+    let id = std.enc.hex_str(std.crypto.hmac_sha256([0u8; 32], std.bytes.of_str("${l.mac}|${l.app}"))[0..8])
+    let name = xml(l.name())
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n"
+    for (k, v) in [("CFBundleExecutable", "open"), ("CFBundleIconFile", "icon"), ("CFBundleIdentifier", "com.ericclemmons.AutoPair.launcher.$id"), ("CFBundleName", name.clone()), ("CFBundleDisplayName", name), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", "1.0")] {
+        out = "$out<key>$k</key><string>$v</string>\n"
+    }
+    "$out<key>LSUIElement</key><true/>\n<key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>\n</dict></plist>\n"
+}
+
+/// How many pixels wide a PNG is.
+pub fn png_width(png: [u8]) -> u32 {
+    if png.len() < 24 || png[0] != 0x89 || png[1] != 0x50 { return 0 }
+    (png[16].to_u32() << 24) | (png[17].to_u32() << 16) | (png[18].to_u32() << 8) | png[19].to_u32()
+}
+/// An icon file around one picture, 128 or 256 pixels wide.
+pub fn icon_file(png: [u8]) -> Option<Vec<u8>> {
+    let kind = match png_width(png) { 128 => "ic07", 256 => "ic08", _ => return .None }
+    let out = std.bytes.Bytes.new()
+    for (name, n) in [("icns", png.len() + 16), (kind, png.len() + 8)] {
+        out.push_bytes(std.bytes.of_str(name))
+        for s in [24u64, 16, 8, 0] { out.push_byte(((n >> s) & 255).to_u8()) }
+    }
+    out.push_bytes(png)
+    .Some(std.bytes.Bytes.into_vec(move out))
+}

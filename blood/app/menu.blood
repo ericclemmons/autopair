@@ -39,6 +39,7 @@ pub extern service Calls {
     @c_symbol("ap_dropped") fn dropped() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> bool>
     @c_symbol("ap_drag_allows") fn drag_allows() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, i64) -> u64>
     @c_symbol("ap_drag_ended") fn drag_ended() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, f64, f64, u64) -> ()>
+    @c_symbol("ap_look_at_apps") fn look_at_apps() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("ap_listen") fn listen() -> std.ffi.CFn<fn(u64) -> ()>
     fn method0(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
 }
@@ -217,6 +218,8 @@ priv fn settings_menu(h: u64) -> Obj needs { Os } {
     Kit.add_item(m, folder("They Go to the Mac With", trigger_menu(h)))
     line(m)
     Kit.add_item(m, tick(item("Allow Remote Control of This Mac", if open { "peeking:off" } else { "peeking:on" }, h), open))
+    let apps = with<bool>(h) { mut a => a.launchers }
+    Kit.add_item(m, tick(item("Show Its Open Apps in Raycast and Spotlight", if apps { "launchers:off" } else { "launchers:on" }, h), apps))
     if with<bool>(h, { mut a => a.awake.refused }) { Kit.add_item(m, item("Stay Awake With the Lid Shut, When Plugged In…", "stay-awake", h)) }
     Kit.add_item(m, folder("Add a Mac", add_menu(h)))
     if !trusted.is_empty() {
@@ -417,7 +420,7 @@ pub fn run(h: u64, command: str) needs { Os } {
             save(h)
         }
         "retry" => tell(h, .Retry)
-        "forget" => { with<()>(h) { mut a => a.trust.forget(what) }; trust_changed(h) }
+        "forget" => { with<()>(h) { mut a => a.trust.forget(what) }; trust_changed(h); tidy_launchers(h) }
         "code" => show_code(h)
         "ask-code" => ask_code(h, what)
         "pair" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { pair_mac(h, p[0], p[1]) } }
@@ -427,6 +430,7 @@ pub fn run(h: u64, command: str) needs { Os } {
         "peek-stop" => stop_all_hosting(h, "stopped from the menu")
         "peek-leave" => stop_all_viewing(h, "stopped from the menu")
         "stay-awake" => allow_awake(h)
+        "launchers" => allow_launchers(h, what == "on")
         "peeking" => allow_peeking(h, what == "on")
         "diagnostics" => ask_all(h, .Diagnostics, [])
         "quit" => Kit.terminate(Kit.app(Kit.app_class()), .None)

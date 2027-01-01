@@ -1,0 +1,26 @@
+namespace autopair
+
+priv fn one(app: str) -> Launcher { Launcher { mac: "m", from: "air", app: app.clone(), runs: "/Applications/AutoPair.app/Contents/MacOS/AutoPair" } }
+
+test "one launcher for each app, and one for the screen" {
+    let all = [Shared { id: 9, app: "Dia", title: "Mail" }, Shared { id: 7, app: "T3 Code", title: "A" }, Shared { id: 8, app: "Dia", title: "Room" }]
+    assert [l.name() for l in launchers("m", "air", "x", all)] == ["air Screen", "Dia on air", "T3 Code on air"]
+    assert window_of(all, "Dia", []) == .Some(9) && window_of(all, "Dia", [8, 7]) == .Some(8) && window_of(all, "Mail", [9]).is_none()
+}
+test "whatever an app is called, its launcher stays in its folder and its script does one thing" {
+    for bad in ["../../etc", "a/b", "..", ".hidden", "x:y", "a\nb"] {
+        let n = one(bad).name()
+        assert !n.contains("/") && !n.contains(":") && !n.contains("\n") && !n.starts_with(".") && !n.is_empty()
+    }
+    assert shell_word("it's; rm `x`") == "'it'\\''s; rm `x`'"
+    assert one("a'b").script(.None).contains("launch 'm' 'a'\\''b' && exit")
+    assert one("A & B <c>").plist().contains("<key>CFBundleName</key><string>A &amp; B &lt;c&gt; on air</string>")
+}
+test "an icon file holds the picture as it is" {
+    let png: Vec<u8> = [0u8 for _ in 0u64..40]
+    png[0] = 0x89; png[1] = 0x50; png[19] = 128
+    let .Some(f) = icon_file(png) else { assert false; return }
+    assert f.len() == 56 && f[0..4] == std.bytes.of_str("icns") && f[7] == 56 && f[8..12] == std.bytes.of_str("ic07") && f[15] == 48 && f[16..] == png[..]
+    png[19] = 77
+    assert icon_file(png).is_none() && icon_file([]).is_none()
+}

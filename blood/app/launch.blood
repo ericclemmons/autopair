@@ -1,0 +1,168 @@
+/// The launchers for the other Mac's apps, in `~/Applications/AutoPair`. `core/launch.blood` says what's in them.
+namespace app
+
+/// How often we look what's open on the other Macs.
+const LOOKS_EVERY: u64 = 15000
+
+priv fn launchers_folder(h: u64) -> str needs { Os } {
+    let (real, folder) = with<(bool, str)>(h) { mut a => (a.real, a.folder()) }
+    if real { "${text(.Some(Kit.home()))}/Applications/AutoPair" } else { "$folder/Launchers" }
+}
+pub fn watch_apps(h: u64) needs { Os } { Kit.after(Kit.time(0, LOOKS_EVERY.to_i64() * 1000000), Kit.main_queue(), h, Calls.look_at_apps()) }
+@c_fn("ap_look_at_apps") pub fn look_at_apps_cb(h: u64) {
+    provide { Os } {
+        if with<bool>(h, { mut a => a.launchers }) {
+            for id in (with<Vec<str>>(h) { mut a => [t.id.clone() for t in a.trust.trusted if a.net.found.any({ f => f.id == t.id })] }) { ask_windows(h, id) }
+        }
+        watch_apps(h)
+    }
+}
+
+// ── Making them ─────────────────────────────────────────────────────────────
+
+/// The ones that are there. Anything without our own note inside isn't ours, and stays.
+priv fn launchers_there(h: u64) -> Vec<(str, autopair.Launcher)> needs { Os } {
+    let folder = launchers_folder(h)
+    let out: Vec<(str, autopair.Launcher)> = []
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if !e.name.ends_with(".app") { continue }
+        let path = "$folder/${e.name}"
+        let words = (try std.sys.Fs.read_text("$path/Contents/Resources/launcher.json")).ok() ?? continue
+        if (try std.json.decode<autopair.Launcher>(words)).ok() is .Some(l) { out.push((path, l)) }
+    }
+    out
+}
+priv fn remove_launcher(h: u64, path: str, l: autopair.Launcher) needs { Os } {
+    if Media.remove_item(Media.files(Media.files_class()), ns(path), 0) { log(h, "launchers: removed ${l.name()}") } else { log(h, "launchers: couldn't remove ${l.name()}") }
+}
+/// After a Mac said what's open there, or why it won't.
+pub fn sync_launchers(h: u64, id: str) needs { Os } {
+    let (on, who, all) = with<(bool, Option<autopair.Trusted>, Result<Vec<autopair.Shared>, str>)>(h) { mut a => (a.launchers, a.trust.find(id), a.net.windows_of(id)) }
+    if !on { return }
+    let .Some(them) = who else { return }
+    let open: Vec<autopair.Shared> = match all {
+        .Ok(w) => w.clone()
+        // It doesn't allow it any more. Asleep or away, its launchers stay as they are.
+        .Err(why) => { if why == "off" { for (path, l) in launchers_there(h) { if l.mac == id { remove_launcher(h, path, l) } } }; return }
+    }
+    let want = autopair.launchers(id, them.name, text(Media.program(Kit.bundle(Kit.bundle_class()))), open)
+    let there = launchers_there(h)
+    for (path, l) in there { if l.mac == id && !want.contains(l) { remove_launcher(h, path, l) } }
+    for l in want {
+        if there.any({ t => t.1 == l }) { continue }
+        if l.app.is_empty() { make_launcher(h, l, picture_of(.None)) } else { ask_icon(h, l) }
+    }
+}
+/// After a Mac was forgotten, or they were turned off.
+pub fn tidy_launchers(h: u64) needs { Os } {
+    for (path, l) in launchers_there(h) { if !(with<bool>(h) { mut a => a.launchers && a.trust.find(l.mac).is_some() }) { remove_launcher(h, path, l) } }
+}
+pub fn allow_launchers(h: u64, yes: bool) needs { Os } {
+    with<()>(h) { mut a => a.launchers = yes }
+    save(h)
+    tidy_launchers(h)
+    if yes { for id in (with<Vec<str>>(h) { mut a => [t.id.clone() for t in a.trust.trusted] }) { sync_launchers(h, id) } }
+}
+/// Without a picture it gets ours.
+pub fn make_launcher(h: u64, l: autopair.Launcher, png: Vec<u8>) needs { Os } {
+    if !(with<bool>(h) { mut a => a.launchers }) { return }
+    let folder = launchers_folder(h)
+    let path = "$folder/${l.name()}.app"
+    // Somebody else's, or one that another Mac of the same name has.
+    if std.sys.Fs.exists(path) ?? false { return }
+    let pretend = with<Option<str>>(h) { mut a => if a.real { .None } else { .Some(a.folder()) } }
+    let new_ = "$folder/.${std.enc.hex_str(random(6))}"
+    try {
+        std.sys.Fs.make_dir_all("$new_/Contents/MacOS")?
+        std.sys.Fs.make_dir_all("$new_/Contents/Resources")?
+        std.sys.Fs.write("$new_/Contents/Info.plist", std.bytes.of_str(l.plist()))?
+        std.sys.Fs.write("$new_/Contents/MacOS/open", std.bytes.of_str(l.script(pretend)))?
+        std.sys.Fs.write("$new_/Contents/Resources/launcher.json", std.bytes.of_str(std.json.encode(l)))?
+        if autopair.icon_file(if png.is_empty() { picture_of(.None) } else { png }) is .Some(icon) { std.sys.Fs.write("$new_/Contents/Resources/icon.icns", icon)? }
+        provide { std.mem.Arena } { let _ = Socket.chmod(std.ffi.CStr.from_str("$new_/Contents/MacOS/open") ?? c"", 0o755) }
+        // All at once, or Spotlight sees half of it.
+        std.sys.Fs.rename(new_, path)?
+        log(h, "launchers: made ${l.name()}")
+    } catch { std.sys.IoError { .. } => { log(h, "launchers: couldn't make ${l.name()}"); let _ = Media.remove_item(Media.files(Media.files_class()), ns(new_), 0) } }
+}
+
+// ── Their icons ─────────────────────────────────────────────────────────────
+
+/// An app's icon with ours in its corner, or ours alone: 128 pixels wide, and small enough for one answer.
+priv fn picture_of(app: Option<Obj>) -> Vec<u8> needs { Os } {
+    let ours = Media.icon_of_app(Kit.app(Kit.app_class()))
+    let side = 128.0f64
+    for _ in 0u64..3 {
+        let i = Kit.autorelease(Kit.init_image(Kit.alloc(Kit.image_class()), objc.CgSize { width: side, height: side }))
+        Kit.draw_on(i)
+        let main_ = if app.is_some() { app } else { ours }
+        if main_ is .Some(x) { Kit.draw_image(x, rect(0.0, 0.0, side, side)) }
+        if app.is_some() && ours is .Some(o) { Kit.draw_image(o, rect(side * 0.56, 0.0, side * 0.44, side * 0.44)) }
+        Kit.drawn_on(i)
+        let .Some(t) = Media.tiff(i) else { return [] }
+        let .Some(b) = Media.bitmap_of(Media.bitmap_class(), t) else { return [] }
+        let png = bytes_of(Kit.encoded(b, 4, Kit.dictionary(Kit.dictionary_class())))
+        let w = autopair.png_width(png)
+        if w == 128 || w == 0 { return png }
+        // This screen has more pixels than points.
+        side = side * 128.0 / w.to_f64()
+    }
+    []
+}
+/// The icon of an app that has a window here, for a Mac that may look at it.
+pub fn icon_for(h: u64, app: str) -> Vec<u8> needs { Os } {
+    let .Ok(all) = windows_for(h) else { return [] }
+    let .Some(window) = autopair.window_of(all, app, []) else { return [] }
+    if !peeks_for_real(h) { return picture_of(.None) }
+    let .Some(a) = Kit.app_with(Kit.running_class(), owner_of(window)) else { return [] }
+    picture_of(.Some(Media.icon_of_running(a) ?? return []))
+}
+
+// ── Opening one ─────────────────────────────────────────────────────────────
+
+/// What a launcher asks for: an app of another Mac, or without one its screen.
+pub fn launch(h: u64, id: str, app: str) needs { Os } {
+    let .Some(name) = with<Option<str>>(h) { mut a => if a.trust.find(id) is .Some(t) { .Some(t.name.clone()) } else { .None } } else { say(h, "Can't Open It", "AutoPair doesn't know that Mac any more."); return }
+    log(h, "launchers: open ${if app.is_empty() { "the entire screen" } else { app }} on $name")
+    with<()>(h) { mut a => a.launching.push((id.clone(), app.clone())) }
+    launch_reachable(h, 20)
+}
+/// Right after AutoPair has started, the other Mac may still have to be found.
+priv fn launch_reachable(h: u64, tries: u32) needs { Os } {
+    let away = false
+    for (id, app) in (with<Vec<(str, str)>>(h) { mut a => a.launching.clone() }) {
+        if !(with<bool>(h) { mut a => a.net.found.any({ f => f.id == id }) }) { away = true; continue }
+        if app.is_empty() {
+            with<()>(h) { mut a => a.launching.retain({ l => !(l.0 == id && l.1.is_empty()) }) }
+            peek_at(h, id, 0, false)
+        } else { ask_windows(h, id) }
+    }
+    if !away { return }
+    if tries > 0 { launch_later(h, tries - 1); return }
+    let gone = with<Vec<str>>(h) { mut a =>
+        let out = [l.0.clone() for l in a.launching if !a.net.found.any({ f => f.id == l.0 })]
+        a.launching.retain({ l => !out.contains(l.0) })
+        out
+    }
+    for id in gone {
+        let name = with<str>(h) { mut a => if a.trust.find(id) is .Some(t) { t.name.clone() } else { "that Mac" } }
+        say(h, "Can't Control $name", refusal(name, "away"))
+    }
+}
+priv fn launch_later(h: u64, tries: u32) needs { Os } { in_ms(500, Kit.plain_block() { launch_reachable(h, tries) }) }
+/// Its windows are known now.
+pub fn launch_known(h: u64, id: str) needs { Os } {
+    let apps = with<Vec<str>>(h) { mut a =>
+        let out = [l.1.clone() for l in a.launching if l.0 == id]
+        a.launching.retain({ l => l.0 != id })
+        out
+    }
+    if apps.is_empty() { return }
+    let (name, all, open) = with<(str, Result<Vec<autopair.Shared>, str>, Vec<u32>)>(h) { mut a => (if a.trust.find(id) is .Some(t) { t.name.clone() } else { "that Mac" }, a.net.windows_of(id), [u.window for u in a.using() if u.id == id]) }
+    for app in apps {
+        match all {
+            .Ok(w) => if autopair.window_of(w, app, open) is .Some(window) { peek_at(h, id, window, false) } else { say(h, "$app Isn't Open", "It has no window on $name right now.") }
+            .Err(why) => say(h, "Can't Control $name", refusal(name, why))
+        }
+    }
+}
