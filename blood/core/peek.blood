@@ -57,6 +57,8 @@ pub const PEEK_LONGEST: u64 = 33_554_432
     Bye { why: str }
     /// Where the lent window has its buttons to close, minimize and zoom it, on the picture. None: it has no such buttons.
     Lights { all: Vec<Spot> }
+    /// The menu bar above it: how far its menus reach, and how tall it is. The rest of it is free, to move the window by.
+    Menus { wide: u16, tall: u16 }
     /// The guest drags the lent window by its title bar. It stays where it is, and theirs moves.
     Moving
     /// Files are dragged over the picture, and away again.
@@ -66,6 +68,8 @@ pub const PEEK_LONGEST: u64 = 33_554_432
     Piece { file: u16, bytes: Vec<u8> }
     Dropped
 }
+/// Whether the menu bar is free there. Without menus, they aren't known yet.
+pub fn free_bar(menus: (i64, i64), x: f64, y: f64) -> bool { menus.0 > 0 && x > menus.0.to_f64() && y >= 0.0 && y < menus.1.to_f64() }
 /// Which of the three buttons is there, with a little room around them, as they are easy to miss.
 pub fn light_at(all: [Spot], x: f64, y: f64) -> Option<u64> {
     all.find_index({ s => x >= s.x.to_f64() - 3.0 && y >= s.y.to_f64() - 3.0 && x <= (s.x + s.w).to_f64() + 3.0 && y <= (s.y + s.h).to_f64() + 3.0 })
@@ -170,6 +174,7 @@ pub fn Peeked.frame(p: Peeked) -> Vec<u8> {
         .Bye { why } => { out.push_byte(16); out.push_str(why) }
         .Lights { all } => { out.push_byte(17); for s in all { for n in [s.x, s.y, s.w, s.h] { out.push_u16_be(std.num.clamp(n, 0, 65535).to_u16()) } } }
         .Moving => out.push_byte(18)
+        .Menus { wide, tall } => { out.push_byte(24); out.push_u16_be(wide); out.push_u16_be(tall) }
         .DragIn { names } => { out.push_byte(19); out.push_str(std.text.join(names, "/")) }
         .DragOut => out.push_byte(20)
         .Piece { file, bytes } => { out.push_byte(21); out.push_u16_be(file); out.push_bytes(bytes) }
@@ -232,6 +237,7 @@ pub fn Peeked.read(b: [u8]) -> Option<Peeked> {
             .Some(.Lights { all: [Spot { x: pair(r, i * 8), y: pair(r, i * 8 + 2), w: pair(r, i * 8 + 4), h: pair(r, i * 8 + 6), full: false } for i in 0u64..r.len() / 8] })
         }
         18 => .Some(.Moving)
+        24 => if r.len() != 4 { .None } else { .Some(.Menus { wide: number(r[0..2]).to_u16(), tall: number(r[2..4]).to_u16() }) }
         // No file has a slash in its name.
         19 => .Some(.DragIn { names: std.text.split(std.text.from_utf8_slice(r) ?? return .None, "/") })
         20 => .Some(.DragOut)
