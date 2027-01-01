@@ -18,9 +18,9 @@ pub enum Listing { Asking, Here { all: Vec<autopair.Shared> }, Refused { why: st
 priv struct Listed { id: str, now: Listing, asking: bool, menu: Option<Obj> }
 pub struct Net { pub found: Vec<Found>, priv lists: Vec<Listed>, priv talks: Vec<Talk>, priv rounds: Vec<Round>, priv waiting: Vec<Waiting>
     /// What to ask for as soon as the last answer is here.
-    priv next_peek: Option<(str, str, u32)> }
+    priv next_peek: Vec<(str, str, u32)> }
 
-pub fn Net.new() -> Net { Net { found: [], lists: [], talks: [], rounds: [], waiting: [], next_peek: .None } }
+pub fn Net.new() -> Net { Net { found: [], lists: [], talks: [], rounds: [], waiting: [], next_peek: [] } }
 
 pub const ANSWERS_WITHIN: u64 = 8000
 /// Asked while the Mac is held awake.
@@ -170,11 +170,11 @@ pub fn pair_mac(h: u64, id: str, code: str) needs { Os } {
 }
 
 /// Asks a Mac to show its screen or a window, of this size.
-/// One at a time: each has a line of its own, and the last to arrive there counts, whichever was asked first.
+/// One at a time: each has a line of its own, and they could overtake each other.
 pub fn ask_to_peek(h: u64, id: str, wish: str, view: u32) needs { Os } {
     let busy = with<bool>(h) { mut a =>
         if !a.net.talks.any({ t => if t.why is .Peek { with: other, .. } { other == id } else { false } }) { return false }
-        a.net.next_peek = .Some((id.clone(), wish.clone(), view))
+        a.net.next_peek.push((id.clone(), wish.clone(), view))
         true
     }
     if busy { return }
@@ -233,10 +233,10 @@ priv fn talk(h: u64, to: Obj, m: autopair.Message, move why: For, within: u64) n
     let line = Kit.nw_connection(to, tcp)
     Kit.drop(tcp)
     let frame = m.frame() ?? []
-    let a = std.hot.box_take<App>(h)
+    let a = taken(h)
     let id = a.id()
     a.net.talks.push(Talk { id, line, why, frame, reading: false })
-    std.hot.box_put<App>(h, move a)
+    put_back(h, move a)
     begin_talk(h, id, line, within)
 }
 priv fn accept(h: u64, line: Obj) needs { Os } {
@@ -326,8 +326,13 @@ priv fn end(h: u64, id: u32, m: Option<autopair.Message>) needs { Os } {
             let parts = std.text.splitn(said ?? "peekRefused:silent", ":", 2)
             if parts[0] == "peeking" { start_viewing(h, other, parts[1], view) } else { peek_refused(h, other, parts[1], view) }
             let next = with<Option<(str, str, u32)>>(h) { mut a =>
-                let n = std.mem.replace(mut a.net.next_peek, .None) ?? return .None
-                if a.peek.views(n.2) { .Some(n) } else { .None }
+                // Somebody may have closed it already.
+                while !a.net.next_peek.is_empty() {
+                    let n = a.net.next_peek[0].clone()
+                    a.net.next_peek = a.net.next_peek[1..].to_vec()
+                    if a.looks_with(n.2) { return .Some(n) }
+                }
+                .None
             }
             if next is .Some((to, wish, later)) { ask_to_peek(h, to, wish, later) }
         }

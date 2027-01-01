@@ -181,9 +181,9 @@ pub fn Pretend.plugged_in(p: Pretend) -> Vec<autopair.Hardware> {
 }
 priv fn deed(h: u64, ms: u64, move what: What) needs { Os } {
     let at = now() + ms
-    let a = std.hot.box_take<App>(h)
+    let a = taken(h)
     a.pretend.deeds.push(Deed { at, what })
-    std.hot.box_put<App>(h, move a)
+    put_back(h, move a)
 }
 priv fn App.desk(a: App, address: str) -> str { "${a.root}/pretend devices/$address" }
 /// Which pretend Mac the device is connected to; "" if it is with nobody.

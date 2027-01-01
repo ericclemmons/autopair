@@ -2,7 +2,7 @@
 /// The Mac that's peeked at (the host) says yes on the usual line and opens a new one under a key of its own. `core/peek.blood` knows what is said on it.
 namespace app
 
-/// At most one of each: `host` while somebody looks at this Mac, `view` while we look at another.
+/// At most one of each, and only one of the two: `host` while somebody looks at this Mac or a window of it, `view` while we look at another.
 pub struct Peek {
     /// Scrolls this time, as it can't be seen from outside where they get lost: noticed, over our window, and passed on or done.
     pub scrolls: (u64, u64, u64)
@@ -12,17 +12,53 @@ pub struct Peek {
     /// `false` while pretending: keys and clicks only go to the diagnostics.
     pub hands: bool
     /// The window that's lent to the guest, the element it is for Accessibility, and the screen it's on.
-    pub lend: autopair.Lend, pub away: Option<Obj>, pub pane: Option<Obj>, pub pane_number: u32, pub pane_beside: bool
+    pub lend: autopair.Lend, pub away: Option<Obj>, pub pane: Option<Obj>, pub pane_number: u32, pub pane_beside: bool, pub pane_serial: u32
     /// Files the guest drags here, what we press on for it, and macOS's drags with their turns. `hand` is where the guest's pointer is.
     pub sending: Vec<str>, pub sorry: str, pub carry: autopair.Carry, pub bag: Vec<str>, pub source: Option<Obj>, pub source_events: Option<Obj>, pub dragging: bool, pub refuses: bool, pub drags: Vec<(u64, u32)>, pub hand: objc.CgPoint
     /// Whether somebody here wants the lent app back; what tells of their clicks and keys; and whether they got it, so that it comes to the front.
     pub claim: autopair.Claim, pub watcher: Option<Obj>, pub claimed: bool
     priv host: Vec<Host>, priv view: Vec<View> }
-pub fn Peek.new(allowed: bool) -> Peek { Peek { scrolls: (0, 0, 0), allowed, real: true, hands: true, lend: autopair.Lend.new(), away: .None, pane: .None, pane_number: 0, pane_beside: false, sending: [], sorry: "", carry: autopair.Carry.new(), claim: autopair.Claim.new(), watcher: .None, claimed: false, bag: [], source: .None, source_events: .None, dragging: false, refuses: false, drags: [], hand: objc.CgPoint { x: 0.0, y: 0.0 }, host: [], view: [] } }
+pub fn Peek.new(allowed: bool) -> Peek { Peek { scrolls: (0, 0, 0), allowed, real: true, hands: true, lend: autopair.Lend.new(), away: .None, pane: .None, pane_number: 0, pane_beside: false, pane_serial: 0, sending: [], sorry: "", carry: autopair.Carry.new(), claim: autopair.Claim.new(), watcher: .None, claimed: false, bag: [], source: .None, source_events: .None, dragging: false, refuses: false, drags: [], hand: objc.CgPoint { x: 0.0, y: 0.0 }, host: [], view: [] } }
+pub fn Peek.taken(p: Peek) -> bool { !p.host.is_empty() || !p.view.is_empty() }
 pub fn Peek.guest(p: Peek) -> Option<str> { for x in p.host { return .Some(x.who.clone()) }; .None }
-pub fn Peek.viewed(p: Peek) -> Option<str> { for v in p.view { return .Some(v.with.clone()) }; .None }
 priv fn Peek.hosts(p: Peek, id: u32) -> bool { p.host.any({ x => x.id == id }) }
 pub fn Peek.views(p: Peek, id: u32) -> bool { p.view.any({ v => v.id == id }) }
+
+// ── All of them ─────────────────────────────────────────────────────────────
+
+pub fn App.using(a: App) -> Vec<autopair.Using> { let all = [u for p in a.seats if p.using() is .Some(u)]; if a.peek.using() is .Some(u) { all.push(u) }; all }
+pub fn App.looking(a: App) -> Vec<(str, autopair.Size, bool)> { let all = [l for p in a.seats if p.looking() is .Some(l)]; if a.peek.looking() is .Some(l) { all.push(l) }; all }
+pub fn App.guest(a: App) -> Option<str> { for p in a.seats { if p.guest() is .Some(who) { return .Some(who) } }; a.peek.guest() }
+pub fn App.looks_with(a: App, view: u32) -> bool { a.peek.views(view) || a.seats.any({ p => p.views(view) }) }
+/// The seat with this view, this window of ours, or this recording.
+priv fn seat_with(h: u64, view: u32) -> Option<u64> { for s in taken_seats(h) { if (with<bool>(s) { mut a => a.peek.views(view) }) { return .Some(s) } }; .None }
+pub fn seat_showing(h: u64, w: Obj) -> Option<u64> { for s in taken_seats(h) { if (with<bool>(s) { mut a => a.peek.view.any({ v => v.window == .Some(w) }) }) { return .Some(s) } }; .None }
+priv fn seat_recording(h: u64, stream: Obj) -> Option<u64> { for s in taken_seats(h) { if (with<bool>(s) { mut a => a.peek.host.any({ x => x.stream == .Some(stream) }) }) { return .Some(s) } }; .None }
+/// The one the command line means: what it opened hidden, or else the newest.
+pub fn driven(h: u64) -> u64 {
+    if seat_in(h) != 0 { return h }
+    let best = h
+    for s in taken_seats(h) {
+        let (views, hidden) = with<(bool, bool)>(s) { mut a => (!a.peek.view.is_empty(), a.peek.view.any({ v => v.hidden })) }
+        if hidden { return s }
+        if views { best = s }
+    }
+    best
+}
+pub fn stop_all_hosting(h: u64, why: str) needs { Os } { for s in taken_seats(h) { stop_hosting(s, why) } }
+pub fn stop_all_viewing(h: u64, why: str) needs { Os } { for s in taken_seats(h) { stop_viewing(s, why) } }
+/// For the command line: what it opened, or else everything.
+pub fn leave(h: u64) needs { Os } {
+    let s = driven(h)
+    if (with<bool>(s) { mut a => a.peek.view.any({ v => v.hidden }) }) { stop_viewing(s, "stopped from the command line") } else { stop_all_viewing(h, "stopped from the command line") }
+}
+/// What was copied has crossed, in either direction. All of them know, or they'd send it back and forth forever. `with_`: only those who look at this Mac.
+priv fn all_know_copy(h: u64, count: i64, with_: Option<str>) {
+    for s in taken_seats(h) { with<()>(s) { mut a =>
+        for x in mut a.peek.host { if with_.is_none() { x.copies = count } }
+        for v in mut a.peek.view { if with_.is_none() || with_ == .Some(v.with.clone()) { v.copies = count } }
+    } }
+}
 
 /// Somebody looks at this Mac.
 priv struct Host {
@@ -152,7 +188,7 @@ priv fn peek_over(h: u64, id: u32, why: str) needs { Os } {
 pub fn allow_peeking(h: u64, yes: bool) needs { Os } {
     with<()>(h) { mut a => a.peek.allowed = yes }
     save(h)
-    if !yes { stop_hosting(h, "not allowed any more"); return }
+    if !yes { stop_all_hosting(h, "not allowed any more"); return }
     if !peeks_for_real(h) { return }
     if !Media.may_see() { let _ = Media.ask_to_see() }
     let _ = may_type(true)
@@ -168,7 +204,16 @@ pub fn start_hosting(h: u64, from: str, wants: str) -> Result<str, str> needs { 
     if !allowed { log(h, "peek: ${guest.name} asked, but it isn't allowed here"); return .Err("off") }
     let .Some((size, window)) = autopair.peek_wish(wants) else { return .Err("size") }
     if real && !Media.may_see() { let _ = Media.ask_to_see(); log(h, "peek: AutoPair may not record the screen yet"); return .Err("screen") }
-    stop_hosting(h, "${guest.name} starts again")
+    // Any number of windows, each once, or the whole screen; and all for the same guest.
+    for s in taken_seats(h) {
+        let why = with<Option<str>>(s) { mut a => for x in a.peek.host { return if x.who != guest.name { .Some("${guest.name} takes over") } else if window == 0 || x.window == 0 || x.window == window { .Some("${guest.name} starts again") } else { .None } }; .None }
+        if why is .Some(w) { stop_hosting(s, w) }
+    }
+    // Whoever had the window last puts it back first, and then lends it again.
+    let before = with<Option<u64>>(home(h)) { mut a => for i in 1u64..a.seats.len() { if window != 0 && a.seats[i].lend.has(window) { return .Some(a.handles[i]) } }; .None }
+    return host_at(if before is .Some(s) { s } else { new_seat(h) }, guest, size, window)
+}
+priv fn host_at(h: u64, guest: autopair.Trusted, size: autopair.Size, window: u32) -> Result<str, str> needs { Os } {
     let name = "peek-${std.enc.hex_str(random(16))}"
     let p = keyed_tcp(h, guest.peek_key(name))
     let l = Kit.nw_listener(p)
@@ -305,7 +350,7 @@ priv fn mirror_own_screen(h: u64, id: u32, number: u32) needs { Os } {
 
 /// The screen a lent window goes to. `core/lend.blood` says when it does what.
 const PANE: autopair.Size = autopair.Size { w: 3440, h: 2160 }
-/// macOS remembers this one as a display beside the others.
+/// macOS remembers these as displays beside the others: this one, and those after it for more windows at once.
 const PANE_SERIAL: u32 = 7101
 const MENU_BAR: i64 = 30
 
@@ -471,7 +516,7 @@ priv fn lend_does(h: u64, x: autopair.LendEffect) -> Option<autopair.LendEvent> 
         .Seek { window } => .Some(seek_window(h, window))
         .LeaveFull => { if away(h) is .Some(e) { let _ = Media.element_set(e, ns("AXFullScreen"), Media.yes_no(Kit.number_class(), false)) }; .None }
         .Make => {
-            let .Some((pane, number)) = new_screen(h, PANE, PANE_SERIAL) else { return .Some(.Made { ok: false }) }
+            let .Some((pane, number)) = new_screen(h, PANE, free_serial(h)) else { return .Some(.Made { ok: false }) }
             with<()>(h) { mut a => a.peek.pane = .Some(pane); a.peek.pane_number = number; a.peek.pane_beside = false; for g in mut a.peek.host { g.display = number } }
             .Some(.Made { ok: true })
         }
@@ -633,6 +678,13 @@ priv fn gripped(h: u64, how: autopair.MouseMove, button: u8, at: objc.CgPoint) n
 /// The encoder wants it even.
 priv fn even(n: i64, most: u32) -> u32 { let m = std.num.clamp(n, 100, most.to_i64()); (m - m % 2).to_u32() }
 /// There, in its size, and beside the other screens rather than the same as one of them.
+priv fn free_serial(h: u64) -> u32 needs { Os } {
+    let used = with<Vec<u32>>(home(h)) { mut a => [p.pane_serial for p in a.seats if p.pane.is_some()] }
+    let n = PANE_SERIAL
+    while used.contains(n) { n += 1 }
+    with<()>(h) { mut a => a.peek.pane_serial = n }
+    n
+}
 priv fn pane_ready(h: u64) -> bool needs { Os } {
     let (number, moved) = with<(u32, bool)>(h) { mut a => (a.peek.pane_number, a.peek.pane_beside) }
     if Media.display_bounds(number).size.width.to_u64() != PANE.w.to_u64() { return false }
@@ -644,7 +696,12 @@ priv fn pane_ready(h: u64) -> bool needs { Os } {
     if Media.begin_displays(mut config) != 0 { return true }
     let b = Media.display_bounds(main)
     let _ = Media.mirror(config, number, 0)
-    let _ = Media.origin(config, number, (b.origin.x + b.size.width).to_i32(), b.origin.y.to_i32())
+    // Beyond all the others, or macOS would push one of those with a window on it aside.
+    let right = b.origin.x + b.size.width
+    let ids: [u32; 16] = [0; 16]
+    let n: u32 = 0
+    if Kit.online_displays(16, mut ids, mut n) == 0 { for i in 0u64..n.to_u64() { if ids[i] != number { let d = Media.display_bounds(ids[i]); right = std.num.max(right, d.origin.x + d.size.width) } } }
+    let _ = Media.origin(config, number, right.to_i32(), b.origin.y.to_i32())
     let _ = Media.finish_displays(config, 0)
     false
 }
@@ -783,11 +840,11 @@ priv fn start_encoder(h: u64, id: u32, size: autopair.Size) needs { Os } {
 
 /// A new picture of the screen. macOS also calls when nothing changed, without one.
 @c_fn("ap_frame") pub fn frame_cb(this: Obj, cmd: objc.ObjcSel, stream: Obj, sample: Obj, kind: i64) {
-    provide { Os } { if kind == 0 && Media.picture_of(sample) is .Some(p) { new_picture(home_of(this), p) } }
+    provide { Os } { if kind == 0 && Media.picture_of(sample) is .Some(p) && seat_recording(home_of(this), stream) is .Some(h) { new_picture(h, p) } }
 }
 @c_fn("ap_stream_ended") pub fn stream_ended_cb(this: Obj, cmd: objc.ObjcSel, stream: Obj, error: Option<Obj>) {
     provide { Os } {
-        let h = home_of(this)
+        let .Some(h) = seat_recording(home_of(this), stream) else { return }
         if error is .Some(e) { let _ = Kit.keep(e) }
         in_ms(1, Kit.plain_block() { stop_hosting(h, "macOS stopped recording: ${if error is .Some(e) { text(.Some(Media.why(e))) } else { "" }}"); if error is .Some(e) { Kit.drop(e) } })
     }
@@ -873,7 +930,7 @@ priv fn peek_beat(h: u64, id: u32) needs { Os } {
     if beat % 5 == 0 {
         let last = with<i64>(h) { mut a => for x in a.peek.host { return x.copies }; 0 }
         if copied_since(last, false) is .Some((count, words)) {
-            with<()>(h) { mut a => for x in mut a.peek.host { x.copies = count } }
+            all_know_copy(h, count, .None)
             if real && words is .Some(w) { say_on(h, id, line, .Copied { text: w }, false) }
         }
     }
@@ -937,7 +994,7 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
     if !(with<bool>(h) { mut a => a.peek.hands }) {
         // The pretend window has a title bar too, below the menu bar.
         if p is .Mouse { how: .Down, y, .. } && y > 2200 && y < 4800 { let at = with<Option<(u32, Obj)>>(h) { mut a => for x in a.peek.host { if x.window != 0 { return .Some((x.id, x.line ?? return .None)) } }; .None }; if at is .Some((i, l)) { say_on(h, i, l, .Moving, false) } }
-        match p { .Picture { .. } => (), .Mouse { how: .Move, .. } => (), .Copied { text } => log(h, "peek: they copied $text"), .Key { code, down, flags } => log(h, "peek: key $code ${if down { "down" } else { "up" }} $flags"), .StartOver => start_over(h), .ShowSpaces => draw_spaces(h), .Type { text } => log(h, "peek: they typed $text"), .Snap => snap(h, id), .Fit { size } => { log(h, "peek: the window is ${size.text()} now"); drop_encoder(h); start_over(h); start_encoder(h, id, size) }, .GoTo { space } => log(h, "peek: they go to Space $space"), .Scroll { flags, numbers, .. } => if same_scroll(h, flags, numbers) is .Some(s) { log(h, "peek: they scroll by ${Media.event_number(s, 11)}, trackpad ${Media.event_number(s, 88)}"); Media.drop_ref(s) }, _ => log(h, "peek: they did something") }
+        match p { .Picture { .. } => (), .Mouse { how: .Move, .. } => (), .Copied { text } => log(h, "peek: they copied $text"), .Key { code, down, flags } => log(h, "peek: key $code ${if down { "down" } else { "up" }} $flags"), .StartOver => start_over(h), .Front => log(h, "peek: they have it in front"), .ShowSpaces => draw_spaces(h), .Type { text } => log(h, "peek: they typed $text"), .Snap => snap(h, id), .Fit { size } => { log(h, "peek: the window is ${size.text()} now"); drop_encoder(h); start_over(h); start_encoder(h, id, size) }, .GoTo { space } => log(h, "peek: they go to Space $space"), .Scroll { flags, numbers, .. } => if same_scroll(h, flags, numbers) is .Some(s) { log(h, "peek: they scroll by ${Media.event_number(s, 11)}, trackpad ${Media.event_number(s, 88)}"); Media.drop_ref(s) }, _ => log(h, "peek: they did something") }
         return
     }
     match p {
@@ -947,10 +1004,12 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
         .Type { text } => type_words(text)
         .Fit { size } => if (with<bool>(h) { mut a => a.peek.host.any({ x => x.window != 0 }) }) { lend(h, .Fit { size }) }
         .GoTo { space } => { with<()>(h) { mut a => for x in mut a.peek.host { x.picked = .Some(space) } }; draw_spaces(h) }
-        .Copied { text } => { let n = put_copied(text); with<()>(h) { mut a => for x in mut a.peek.host { x.copies = n } } }
+        .Copied { text } => { all_know_copy(h, put_copied(text), .None) }
         .LetGo => let_go(h)
+        .Front => { guest_acts(h); if away(h) is .Some(e) { bring_forward(e) } }
         .Key { code, down, flags } => {
-            with<()>(h) { mut a => a.peek.claim.guest(); for x in mut a.peek.host { x.keys.retain({ k => k != code })
+            guest_acts(h)
+            with<()>(h) { mut a => for x in mut a.peek.host { x.keys.retain({ k => k != code })
                 if autopair.is_modifier(code) { x.modifiers = flags } else if down { x.keys.push(code) }
                 // The guest swipes too.
                 if down && code >= 123 && code <= 126 && flags & 0x40000 != 0 { x.going = .None }
@@ -958,7 +1017,7 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
             press(code, down, flags)
         }
         .Mouse { how, button, clicks, x, y } => {
-            if how != .Move { with<()>(h) { mut a => a.peek.claim.guest() } }
+            if how != .Move { guest_acts(h) }
             let at = place(h, x, y)
             let held = with<Option<u8>>(h) { mut a =>
                 for s in mut a.peek.host {
@@ -1001,6 +1060,9 @@ priv fn same_scroll(h: u64, flags: u64, numbers: [i64]) -> Option<Obj> needs { O
 }
 /// What there is to say about one, for `same_scroll`.
 pub fn scroll_numbers(e: Obj) -> Vec<i64> needs { Os } { [Media.event_number(e, f) for f in autopair.SCROLL_FIELDS] }
+
+/// Whatever app comes forward now, it's the guest's doing, in any of their windows.
+priv fn guest_acts(h: u64) { for s in taken_seats(h) { with<()>(s) { mut a => a.peek.claim.guest() } } }
 
 /// The first few, in full.
 priv fn note_scroll(h: u64, what: str, e: Obj, x: i64, y: i64) needs { Os } {
@@ -1228,7 +1290,7 @@ priv fn expect_picture(h: u64, id: u32) needs { Os } {
 /// The window here is another size, so the one there gets it too, once that's settled.
 @c_fn("ap_window_sized") pub fn window_sized_cb(this: Obj, cmd: objc.ObjcSel, note: Obj) {
     provide { Os } {
-        let h = home_of(this)
+        let .Some(h) = seat_showing(home_of(this), Media.about(note)) else { return }
         let n = with<Option<u32>>(h) { mut a => for v in mut a.peek.view { if !v.windowed || v.shown == 0 { return .None }; v.fits += 1; return .Some(v.fits) }; .None }
         let .Some(count) = n else { return }
         in_ms(250, Kit.plain_block() {
@@ -1244,9 +1306,14 @@ priv fn expect_picture(h: u64, id: u32) needs { Os } {
 /// Looks at a Mac's screen, or at one window of it.
 pub fn peek_at(h: u64, id: str, window: u32, hidden: bool) needs { Os } {
     // It's open already: in front, then.
-    let open = with<Option<Obj>>(h) { mut a => for v in a.peek.view { if v.with == id && v.target == window && !v.hidden && !hidden { return v.window } }; .None }
+    let open: Option<Obj> = .None
+    for s in taken_seats(h) { if (with<Option<Obj>>(s) { mut a => for v in a.peek.view { if v.with == id && v.target == window && !v.hidden && !hidden { return v.window } }; .None }) is .Some(w) { open = .Some(w) } }
     if open is .Some(w) { if peeks_for_real(h) { Media.to_front(w, .None); Kit.activate(Kit.app(Kit.app_class()), true) }; return }
-    stop_viewing(h, "looking elsewhere")
+    // Any number of windows, or the whole screen.
+    for s in taken_seats(h) { if (with<bool>(s) { mut a => a.peek.view.any({ v => v.with == id && (window == 0 || v.target == 0 || v.target == window) }) }) { stop_viewing(s, "looking elsewhere") } }
+    view_at(new_seat(h), id, window, hidden)
+}
+priv fn view_at(h: u64, id: str, window: u32, hidden: bool) needs { Os } {
     let copies = Media.copies(Kit.pasteboard(Kit.pasteboard_class()))
     let t = now()
     let made = with<Option<u32>>(h) { mut a =>
@@ -1279,9 +1346,9 @@ pub fn refusal(name: str, why: str) -> str {
         _ => "It didn't answer. Check that it's awake and that AutoPair is up to date there."
     }
 }
-pub fn peek_refused(h: u64, id: str, why: str, view: u32) needs { Os } {
+pub fn peek_refused(home: u64, id: str, why: str, view: u32) needs { Os } {
     // Somebody has clicked something else since.
-    if !(with<bool>(h) { mut a => a.peek.views(view) }) { return }
+    let .Some(h) = seat_with(home, view) else { return }
     if with_no_picture(h) { close_view(h, "it can't be") }
     let name = with<str>(h) { mut a => if a.trust.find(id) is .Some(t) { t.name.clone() } else { "that Mac" } }
     if answer_callers(h, .Looking, false, "Can't control $name. ${refusal(name, why)}") { return }
@@ -1295,7 +1362,8 @@ priv fn ended_there(h: u64, why: str) needs { Os } {
     if who is .Some(name) && !asked { say(h, "Remote Control Ended", "$name: $why.") }
 }
 priv fn with_no_picture(h: u64) -> bool needs { Os } { with<bool>(h) { mut a => for v in a.peek.view { return v.shown == 0 }; false } }
-pub fn start_viewing(h: u64, with_: str, service: str, id: u32) needs { Os } {
+pub fn start_viewing(home: u64, with_: str, service: str, id: u32) needs { Os } {
+    let .Some(h) = seat_with(home, id) else { return }
     if !(with<bool>(h) { mut a => for v in a.peek.view { return v.id == id && v.line.is_none() }; false }) { return }
     let .Some(them) = with<Option<autopair.Trusted>>(h) { mut a => a.trust.find(with_) } else { return }
     let p = keyed_tcp(h, them.peek_key(service))
@@ -1339,7 +1407,7 @@ priv fn share_copied(h: u64, id: u32, line: Obj, pasting: bool) needs { Os } {
     let state = with<Option<(i64, bool)>>(h) { mut a => for v in a.peek.view { if v.id == id { return .Some((v.copies, a.peek.real)) } }; .None }
     let .Some((last, real)) = state else { return }
     if copied_since(last, pasting) is .Some((count, words)) {
-        with<()>(h) { mut a => for v in mut a.peek.view { v.copies = count } }
+        all_know_copy(h, count, with<Option<str>>(h) { mut a => for v in a.peek.view { return .Some(v.with.clone()) }; .None })
         if real && words is .Some(w) { say_on(h, id, line, .Copied { text: w }, false) }
     }
 }
@@ -1363,7 +1431,7 @@ priv fn show_peeked(h: u64, id: u32, line: Obj, p: autopair.Peeked) needs { Os }
         }
         .Bye { why } => ended_there(h, why)
         .Snapped { png } => { let _ = if png.is_empty() { answer_callers(h, .Picture, false, "There is no picture yet.") } else { answer_bytes(h, .Picture, png) } }
-        .Copied { text } => if peeks_for_real(h) && !(with<bool>(h) { mut a => for v in a.peek.view { return v.hidden }; false }) { let n = put_copied(text); with<()>(h) { mut a => for v in mut a.peek.view { v.copies = n } } }
+        .Copied { text } => if peeks_for_real(h) && !(with<bool>(h) { mut a => for v in a.peek.view { return v.hidden }; false }) { all_know_copy(h, put_copied(text), .None) }
         .Spaces { current, pictures } => show_spaces(h, current.to_u64(), pictures)
         .Lights { all } => { with<()>(h) { mut a => for v in mut a.peek.view { v.lights = all.clone() } }; show_lights(h) }
         .Menus { wide, tall } => with<()>(h) { mut a => for v in mut a.peek.view { v.menus = (wide.to_i64(), tall.to_i64()) } }
@@ -1478,6 +1546,9 @@ priv fn open_window(h: u64, id: u32) needs { Os } {
     // In the Dock and in Command-Tab for as long as it's open: that's the way back to it.
     let _ = Kit.set_policy(app, 0)
     Media.center(w)
+    // Beside the ones that are open already, not on top of them.
+    let others = with<u64>(home(h)) { mut a => [1u64 for p in a.seats if p.view.any({ v => v.windowed && !v.hidden })].len() }.to_f64() - 1.0
+    if windowed && others > 0.0 { let o = Media.frame(w).origin; Media.move_to(w, objc.CgPoint { x: o.x + others * 30.0, y: o.y - others * 30.0 }) }
     Media.to_front(w, .None)
     Kit.activate(app, true)
     // While pretending, both Macs are this one: a full screen would only film itself.
@@ -1658,7 +1729,7 @@ priv fn go_to(h: u64, id: u32, line: Obj, space: u64) needs { Os } {
 }
 
 @c_fn("ap_leave") pub fn leave_cb(this: Obj, cmd: objc.ObjcSel, button: Obj) {
-    provide { Os } { let h = home_of(this); in_ms(1, Kit.plain_block() { stop_viewing(h, "disconnected in the window") }) }
+    provide { Os } { let h = seat_showing(home_of(this), Media.window_of(button)) ?? return; in_ms(1, Kit.plain_block() { stop_viewing(h, "disconnected in the window") }) }
 }
 
 /// Sends what is typed and clicked in the window. `false` leaves it to macOS.
@@ -1778,18 +1849,27 @@ priv fn modifier_down(code: u16, flags: u64) -> bool {
     flags & bit != 0
 }
 @c_fn("ap_window_closed") pub fn window_closed_cb(this: Obj, cmd: objc.ObjcSel, note: Obj) {
-    provide { Os } { let h = home_of(this); in_ms(1, Kit.plain_block() { stop_viewing(h, "the window was closed") }) }
+    provide { Os } { let h = seat_showing(home_of(this), Media.about(note)) ?? return; in_ms(1, Kit.plain_block() { stop_viewing(h, "the window was closed") }) }
+}
+/// What's typed goes to the app in front there, so that has to be the one in front here.
+@c_fn("ap_window_front") pub fn window_front_cb(this: Obj, cmd: objc.ObjcSel, note: Obj) {
+    provide { Os } {
+        let .Some(h) = seat_showing(home_of(this), Media.about(note)) else { return }
+        let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { if v.windowed && v.shown > 0 { return .Some((v.id, v.line ?? return .None)) } }; .None }
+        if to is .Some((id, line)) { say_on(h, id, line, .Front, false) }
+    }
 }
 @c_fn("ap_window_behind") pub fn window_behind_cb(this: Obj, cmd: objc.ObjcSel, note: Obj) {
     provide { Os } {
-        let h = home_of(this)
+        let .Some(h) = seat_showing(home_of(this), Media.about(note)) else { return }
         let to = with<Option<(u32, Obj)>>(h) { mut a => for v in mut a.peek.view { v.modifiers.waiting = []; return .Some((v.id, v.line ?? return .None)) }; .None }
         if to is .Some((id, line)) { say_on(h, id, line, .LetGo, false) }
     }
 }
 
 /// For the command line: says something to the Mac we look at.
-pub fn drive(h: u64, all: Vec<autopair.Peeked>) needs { Os } {
+pub fn drive(from: u64, all: Vec<autopair.Peeked>) needs { Os } {
+    let h = driven(from)
     let at = now()
     let to = with<Option<(u32, Obj)>>(h) { mut a => for v in mut a.peek.view { v.used = at; return .Some((v.id, v.line ?? return .None)) }; .None }
     if to is .Some((id, line)) { for p in all { say_on(h, id, line, p, false) } }
@@ -1800,25 +1880,43 @@ pub fn Peek.using(p: Peek) -> Option<autopair.Using> { for v in p.view { return 
 pub fn Peek.looking(p: Peek) -> Option<(str, autopair.Size, bool)> { for v in p.view { if v.shown > 0 { return .Some((v.with.clone(), v.size, v.hidden)) } }; .None }
 
 /// While pretending: the mouse, and Control, Option and a key, in the window.
-pub fn pretend_point(h: u64, x: u64, y: u64) needs { Os } {
+pub fn pretend_point(from: u64, x: u64, y: u64) needs { Os } {
+    let h = driven(from)
     let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line ?? return .None)) }; .None }
     if to is .Some((id, line)) { say_on(h, id, line, .Mouse { how: .Move, button: 0, clicks: 0, x: x.to_u16(), y: y.to_u16() }, false) }
 }
-pub fn pretend_look(h: u64) needs { Os } {
+/// In one of several windows.
+pub fn pretend_at(home_: u64, window: u32, how: str, what: str) needs { Os } {
+    for s in taken_seats(home_) {
+        if !(with<bool>(s) { mut a => a.peek.view.any({ v => v.target == window }) }) { continue }
+        match how {
+            "front" => drive(s, [autopair.Peeked.Front])
+            "type" => drive(s, [autopair.Peeked.Type { text: what.clone() }])
+            _ => drive(s, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x: 30000, y: 30000 }, autopair.Peeked.Mouse { how: .Down, button: 0, clicks: 1, x: 30000, y: 30000 }, autopair.Peeked.Mouse { how: .Up, button: 0, clicks: 1, x: 30000, y: 30000 }])
+        }
+    }
+}
+pub fn pretend_look(from: u64) needs { Os } {
+    let h = driven(from)
     let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line ?? return .None)) }; .None }
     if to is .Some((id, line)) { say_on(h, id, line, .ShowSpaces, false) }
 }
-pub fn pretend_space(h: u64, space: u64) needs { Os } {
+pub fn pretend_space(from: u64, space: u64) needs { Os } {
+    let h = driven(from)
     let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line ?? return .None)) }; .None }
     if to is .Some((id, line)) { go_to(h, id, line, space) }
 }
-pub fn pretend_press(h: u64, code: u64) needs { Os } {
+pub fn pretend_press(from: u64, code: u64) needs { Os } {
+    let h = driven(from)
     let to = with<Option<(u32, Obj)>>(h) { mut a => for v in a.peek.view { return .Some((v.id, v.line ?? return .None)) }; .None }
     if to is .Some((id, line)) { say_on(h, id, line, .Key { code: code.to_u16(), down: true, flags: autopair.peek_flags(code.to_u16(), 0xAC0121) }, false); say_on(h, id, line, .LetGo, false) }
 }
 
 pub fn stop_viewing(h: u64, why: str) needs { Os } {
+    let asked = with<bool>(h) { mut a => a.peek.view.any({ v => v.hidden }) }
     let name = close_view(h, why) ?? return
+    // Somebody may still wait for another one.
+    if !asked && !(with<bool>(h) { mut a => a.using().is_empty() }) { return }
     for w in [Want.Looking, Want.Picture] { let _ = answer_callers(h, w, false, "The remote control of $name ended: $why") }
 }
 priv fn close_view(h: u64, why: str) -> Option<str> needs { Os } {
@@ -1832,6 +1930,6 @@ priv fn close_view(h: u64, why: str) -> Option<str> needs { Os } {
     if v.layer is .Some(l) { Kit.drop(l) }
     if v.format is .Some(f) { Media.drop_ref(f) }
     if v.pointer is .Some(c) { Kit.drop(c) }
-    if peeks_for_real(h) { let _ = Kit.set_policy(Kit.app(Kit.app_class()), 1) }
+    if peeks_for_real(h) && !(with<bool>(home(h)) { mut a => a.seats.any({ p => p.view.any({ x => !x.hidden }) }) }) { let _ = Kit.set_policy(Kit.app(Kit.app_class()), 1) }
     .Some(v.name.clone())
 }

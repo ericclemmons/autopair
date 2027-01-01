@@ -248,6 +248,10 @@ pub extern service Media {
     @objc_block("repeatable") fn event_block(f: Obj -> Option<Obj>) -> objc.ObjcBlock<fn(Obj) -> Option<Obj>>
     @objc("type") fn event_kind(e: Obj) -> u64
     @objc("window") fn event_window(e: Obj) -> Option<Obj>
+    @objc("window") fn window_of(v: Obj) -> Obj
+    /// What a notice is about.
+    @objc("object") fn about(note: Obj) -> Obj
+    @objc("draggingDestinationWindow") fn drag_window(info: Obj) -> Option<Obj>
     @objc("locationInWindow") fn event_place(e: Obj) -> objc.CgPoint
     @objc("clickCount") fn event_clicks(e: Obj) -> i64
     @objc("buttonNumber") fn event_button(e: Obj) -> i64

@@ -31,6 +31,7 @@ pub extern service Calls {
     fn window_element(pid: i32, window: u32) -> u64 = "ap_window_element"
     fn on_a_screen(window: u32) -> i32 = "ap_on_a_screen"
     @c_symbol("ap_leave") fn leave() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_window_front") fn window_front() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_window_behind") fn window_behind() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_drag_in") fn drag_in() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> u64>
     @c_symbol("ap_drag_on") fn drag_on() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> u64>
@@ -67,6 +68,7 @@ pub fn make_classes() needs { Os } {
         && Kit.method(c, sel(c"windowDidResize:"), Calls.window_sized(), one)
         && Kit.method(c, sel(c"leave:"), Calls.leave(), one)
         && Kit.method(c, sel(c"windowDidResignKey:"), Calls.window_behind(), one)
+        && Kit.method(c, sel(c"windowDidBecomeKey:"), Calls.window_front(), one)
         && Media.method_u(c, sel(c"draggingEntered:"), Calls.drag_in(), c"Q@:@")
         && Media.method_u(c, sel(c"draggingUpdated:"), Calls.drag_on(), c"Q@:@")
         && Kit.method(c, sel(c"draggingExited:"), Calls.drag_out(), one)
@@ -162,7 +164,7 @@ pub fn App.glance(mut a: App) -> autopair.Glance needs { Os } {
     let macs = [autopair.OtherMac { id: t.id.clone(), name: t.name.clone(), there: a.net.found.any({ f => f.id == t.id }), windows: a.net.windows_of(t.id) } for t in a.trust.trusted]
     autopair.Glance {
         gadgets, macs, news: if a.mac.phase == .Idle || a.mac.phase == .Owned { .None } else { .Some(a.status()) }
-        may_retry: a.mac.active(see), using: a.peek.using(), guest: a.peek.guest()
+        may_retry: a.mac.active(see), using: a.using(), guest: a.guest()
     }
 }
 priv fn add_lines(h: u64, menu: Obj, all: Vec<autopair.Line>) needs { Os } {
@@ -415,8 +417,8 @@ pub fn run(h: u64, command: str) needs { Os } {
         "pair" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { pair_mac(h, p[0], p[1]) } }
         "peek" => peek_at(h, what, 0, false)
         "window" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { peek_at(h, p[0], (std.text.parse_u64(p[1]) ?? 0).to_u32(), false) } }
-        "peek-stop" => stop_hosting(h, "stopped from the menu")
-        "peek-leave" => stop_viewing(h, "stopped from the menu")
+        "peek-stop" => stop_all_hosting(h, "stopped from the menu")
+        "peek-leave" => stop_all_viewing(h, "stopped from the menu")
         "stay-awake" => allow_awake(h)
         "peeking" => allow_peeking(h, what == "on")
         "diagnostics" => ask_all(h, .Diagnostics, [])
@@ -456,6 +458,8 @@ priv fn pretend(h: u64, lever: str, to: str) needs { Os } {
         "spaces" => pretend_look(h)
         "space" => pretend_space(h, std.text.parse_u64(to) ?? 0)
         "fit" => if autopair.Size.read(to) is .Some(size) { drive(h, [autopair.Peeked.Fit { size }]) }
+        // at:<window>:<front, click or type>:<what>
+        "at" => { let p = std.text.splitn(to, ":", 3); if p.len() == 3 { pretend_at(h, (std.text.parse_u64(p[0]) ?? 0).to_u32(), p[1], p[2]) } }
         "press" => pretend_press(h, std.text.parse_u64(to) ?? 0)
         _ => log(h, "I don't know '$lever'")
     }

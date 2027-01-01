@@ -87,6 +87,8 @@ const RECORD_EVERY: u64 = 400
 const CHECK_EVERY: u64 = 1000
 const RETURNS: u64 = 900
 
+/// Whether it has hold of this window, also while it puts it back.
+pub fn Lend.has(l: Lend, window: u32) -> bool { if l.held is .Some(h) { h.window == window } else { false } }
 pub fn Lend.next(l: Lend) -> Option<u64> { l.due }
 
 pub fn Lend.step(mut l: Lend, now: u64, e: LendEvent) -> Vec<LendEffect> {
