@@ -11,6 +11,8 @@ namespace autopair
     More { text: str, ticked: bool, inside: Vec<Line> }
     /// A device or a Mac, with how it is. `id` says whose lines those are, to fill them again later.
     Thing { name: str, how: str, symbol: str, tint: Tint, id: str, inside: Vec<Line> }
+    /// Something that's open. A click on it runs `command`, which ends it.
+    Open { name: str, how: str, symbol: str, command: str }
 }
 
 @derive(Eq, Show) pub struct Gadget { pub address: str, pub name: str, pub symbol: str, pub connected: bool }
@@ -46,8 +48,21 @@ pub fn Glance.lines(g: Glance) -> Vec<Line> {
     for m in g.macs {
         let (how, tint) = g.how(m)
         out.push(.Thing { name: m.name.clone(), how, symbol: "laptopcomputer", tint, id: m.id.clone(), inside: g.inside(m) })
+        for u in g.using_it(m) { out.push(.Open { name: g.called(m, u), how: "From ${m.name}. Click to disconnect", symbol: if u.window == 0 { "display" } else { "macwindow" }, command: closing(m, u.window) }) }
     }
     out
+}
+priv fn closing(m: OtherMac, window: u32) -> str { "close:${m.id}:$window" }
+priv fn picking(m: OtherMac, open: Vec<u32>, window: u32) -> str { if open.contains(window) { closing(m, window) } else { "window:${m.id}:$window" } }
+/// The app's name; with more than one of its windows open, the window's.
+priv fn Glance.called(g: Glance, m: OtherMac, u: Using) -> str {
+    if u.window == 0 { return "Entire Screen" }
+    if m.windows is .Ok(all) && all.find({ w => w.id == u.window }) is .Some(w) {
+        let twins = [o.id for o in all if o.id != w.id && o.app == w.app]
+        let again = g.using.any({ x => x.id == m.id && twins.contains(x.window) })
+        return shortened(if again && !w.title.is_empty() { w.title } else { w.app }, 40)
+    }
+    if u.title.is_empty() { "A Window" } else { shortened(u.title, 40) }
 }
 priv fn Glance.using_it(g: Glance, m: OtherMac) -> Vec<Using> { [u.clone() for u in g.using if u.id == m.id] }
 priv fn Glance.how(g: Glance, m: OtherMac) -> (str, Tint) {
@@ -73,13 +88,14 @@ pub fn Glance.inside(g: Glance, m: OtherMac) -> Vec<Line> {
         return out
     }
     out.push(.Words { text: "Remote Control" })
-    out.push(.Do { text: "Entire Screen", command: "peek:${m.id}", ticked: open.contains(0) })
+    // What's ticked is open, and a click ends it.
+    out.push(.Do { text: "Entire Screen", command: if open.contains(0) { closing(m, 0) } else { "peek:${m.id}" }, ticked: open.contains(0) })
     match m.windows {
         .Ok(all) => {
             if !all.is_empty() { out.push(.Rule) }
             for (app, its) in by_app(all) {
-                if its.len() == 1 { out.push(.Do { text: app.clone(), command: "window:${m.id}:${its[0].id}", ticked: open.contains(its[0].id) }); continue }
-                let inside: Vec<Line> = [.Do { text: shortened(if w.title.is_empty() { app } else { w.title }, 60), command: "window:${m.id}:${w.id}", ticked: open.contains(w.id) } for w in its]
+                if its.len() == 1 { out.push(.Do { text: app.clone(), command: picking(m, open, its[0].id), ticked: open.contains(its[0].id) }); continue }
+                let inside: Vec<Line> = [.Do { text: shortened(if w.title.is_empty() { app } else { w.title }, 60), command: picking(m, open, w.id), ticked: open.contains(w.id) } for w in its]
                 out.push(.More { text: app.clone(), ticked: its.any({ w => open.contains(w.id) }), inside })
             }
         }

@@ -47,6 +47,10 @@ pub fn driven(h: u64) -> u64 {
 }
 pub fn stop_all_hosting(h: u64, why: str) needs { Os } { for s in taken_seats(h) { stop_hosting(s, why) } }
 pub fn stop_all_viewing(h: u64, why: str) needs { Os } { for s in taken_seats(h) { stop_viewing(s, why) } }
+/// Ends one: a window, or with 0 the entire screen. The others stay.
+pub fn stop_viewing_of(h: u64, id: str, window: u32) needs { Os } {
+    for s in taken_seats(h) { if (with<bool>(s) { mut a => a.peek.view.any({ v => v.with == id && v.target == window }) }) { stop_viewing(s, "stopped from the menu") } }
+}
 /// For the command line: what it opened, or else everything.
 pub fn leave(h: u64) needs { Os } {
     let s = driven(h)

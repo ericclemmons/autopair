@@ -81,7 +81,8 @@ and forth.
 
 An app opens in a window of its own here, with the other Mac's menu bar on top. Open as many as you like. Move it by the free part of
 that menu bar or by the app's title bar. The app's red, yellow and green buttons mean the window here: red ends
-the remote control, and the app stays open there. Resize it, and the window there gets the same size. For as
+the remote control, and the app stays open there. So does a click on it in AutoPair's menu, where everything
+that's open has a line of its own. Keys go to the app: ⌘W closes its window or tab on the other Mac, and ⌘Q quits it there. Resize it, and the window there gets the same size. For as
 long as you use it, that window is on a display of its own that nobody sees on the other Mac. Then it goes back
 to where it was. A pop-up menu that reaches beyond the window's edge is cut off. Open the app on the Mac it's on,
 with a click on its icon in the Dock or with ⌘Tab, and it's back there at once: that ends the remote control.
