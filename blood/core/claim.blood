@@ -1,0 +1,29 @@
+/// Somebody at this Mac wants the app back that's lent to a guest. Its window is on a screen nobody sees here, so clicking its icon
+/// would seem to do nothing. The guest brings the app forward too, though, and that mustn't count.
+namespace autopair
+
+/// How long an app may take to come forward after a click or a key here.
+pub const COMES_FORWARD: u64 = 2500
+
+@derive(Copy, Eq, Show) pub struct Claim {
+    /// The last click or key on this Mac itself, and whether it was on the Dock. 0: there was none that could still count.
+    priv at: u64, priv dock: bool
+    /// The lent app was in front already.
+    priv front: bool
+}
+pub fn Claim.new() -> Claim { Claim { at: 0, dock: false, front: false } }
+/// A click or key on this Mac itself. `front`: the lent app is in front, as it may be since the guest used it.
+pub fn Claim.pressed(mut c: Claim, now: u64, dock: bool, front: bool) -> bool {
+    // It came forward since the press before, and nobody has looked yet.
+    if c.wanted(now, front) { return true }
+    c.at = now
+    c.dock = dock
+    c.front = front
+    false
+}
+/// The guest does something, and whatever comes forward now may be their doing.
+pub fn Claim.guest(mut c: Claim) { c.at = 0 }
+/// Whether somebody here brought the lent app forward. In front already, a click on the Dock means it just the same.
+pub fn Claim.wanted(c: Claim, now: u64, front: bool) -> bool { c.at > 0 && now - c.at <= COMES_FORWARD && front && (c.dock || !c.front) }
+/// Whether it's worth looking what's in front.
+pub fn Claim.open(c: Claim, now: u64) -> bool { c.at > 0 && now - c.at <= COMES_FORWARD }

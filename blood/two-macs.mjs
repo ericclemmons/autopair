@@ -193,6 +193,7 @@ async function peeking({ a, b, until, stays }) {
   await a.tell(`peek:${b.settings.id}`)
   await stays("a click on what's open already opens nothing new", () => opened() === ended() + 1 && views() === 9, 1.5)
   await a.tell("peek-leave", `window:${b.settings.id}:7`, "peek-leave")
+  await until("A closes a window before B answers", () => opened() === ended())
   await stays("a window that's closed before B answers stays closed", () => opened() === ended(), 3)
   await a.tell(`peek:${b.settings.id}`)
   await until("and the next one works", () => views() === 10)
