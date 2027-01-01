@@ -7,6 +7,7 @@ priv fn told(all: Vec<Line>, pad: str) -> str {
             .Rule => ("--", []), .Words { text } => ("($text)", []), .Do { text, ticked, .. } => ("${if ticked { "✓ " } else { "" }}$text", [])
             .More { text, ticked, inside } => ("${if ticked { "✓ " } else { "" }}$text >", inside.clone())
             .Thing { name, how, inside, .. } => ("[$name | $how]", inside.clone())
+            .Open { name, how, .. } => ("<$name | $how>", [])
         }
         out = "$out$pad$words\n${told(inside, "$pad  ")}"
     }
@@ -42,6 +43,7 @@ test "the menu says how things are first, and what to do one step further in" {
             Mail
             ✓ Room Swap
           T3 Code
+        <Dia | From Personal. Click to disconnect>
 
         """
 }
@@ -51,7 +53,12 @@ test "several windows at once" {
         using: [Using { id: "m", window: 8, title: "Dia", seen: true }, Using { id: "m", window: 9, title: "T3 Code", seen: false }], guest: .None
     }
     assert told(g.lines(), "").contains("[Personal | You're using 2 windows]")
-    assert [c.0.clone() for c in commands(g.lines()) if c.1] == ["window:m:8", "window:m:9"]
+    assert [c.0.clone() for c in commands(g.lines()) if c.1] == ["close:m:8", "close:m:9"]
+    assert [command.clone() for l in g.lines() if l is .Open { command, .. }] == ["close:m:8", "close:m:9"]
+    assert told(g.lines(), "").contains("<Dia | From Personal. Click to disconnect>\n<T3 Code | From Personal. Click to disconnect>")
+    // Two of one app: the windows' names tell them apart.
+    g.using[1].window = 7
+    assert told(g.lines(), "").contains("<Room Swap | From Personal. Click to disconnect>\n<Mail | From Personal. Click to disconnect>")
 }
 /// All there can be, one after another.
 test "whatever is going on, the menu holds together" {

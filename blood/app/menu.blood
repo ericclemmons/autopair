@@ -174,6 +174,12 @@ priv fn add_lines(h: u64, menu: Obj, all: Vec<autopair.Line>) needs { Os } {
             .Words { text } => Kit.add_item(menu, item(text, "", h))
             .Do { text, command, ticked } => Kit.add_item(menu, tick(item(text, command, h), ticked))
             .More { text, ticked, inside } => { let m = new_menu(); add_lines(h, m, inside); Kit.add_item(menu, tick(folder(text, m), ticked)) }
+            .Open { name, how, symbol, command } => {
+                let i = item(name, command, h)
+                Kit.set_subtitle(i, .Some(ns(how)))
+                Kit.set_item_image(i, badge(symbol, .Green))
+                Kit.add_item(menu, i)
+            }
             .Thing { name, how, symbol, tint, id, inside } => {
                 let m = Kit.new(Kit.menu_class())
                 add_lines(h, m, inside)
@@ -417,6 +423,7 @@ pub fn run(h: u64, command: str) needs { Os } {
         "pair" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { pair_mac(h, p[0], p[1]) } }
         "peek" => peek_at(h, what, 0, false)
         "window" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { peek_at(h, p[0], (std.text.parse_u64(p[1]) ?? 0).to_u32(), false) } }
+        "close" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { stop_viewing_of(h, p[0], (std.text.parse_u64(p[1]) ?? 0).to_u32()) } }
         "peek-stop" => stop_all_hosting(h, "stopped from the menu")
         "peek-leave" => stop_all_viewing(h, "stopped from the menu")
         "stay-awake" => allow_awake(h)
