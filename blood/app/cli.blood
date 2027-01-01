@@ -37,6 +37,7 @@ While peeking:
   autopair move X Y
   autopair drag X Y X Y
   autopair scroll X Y LINES          down, or up if it's negative
+  autopair drop X Y FILE…            lets go of them there, as if you had dragged them
   autopair type WORDS                "-" reads them from the standard input
   autopair key cmd+shift+t           also return, tab, escape, delete, up, f5 …
 
@@ -102,6 +103,11 @@ pub fn ask_the_app(typed: Vec<str>) needs { Os } {
         words = ["screenshot"]
     }
     if words.len() == 2 && words[0] == "type" && words[1] == "-" { words = ["type", std.text.from_utf8_slice(whole(0, 1000000)) ?? ""] }
+    // The app runs in another folder.
+    if words[0] == "drop" && words.len() > 3 {
+        let here = text(.Some(Media.here(Media.files(Media.files_class()))))
+        words = [if i < 3 || words[i].starts_with("/") { words[i].clone() } else { "$here/${words[i]}" } for i in 0u64..words.len()]
+    }
     let fd = Socket.socket(1, 1, 0)
     let .Some(to) = address(folder) else { sorry("That folder's name is too long for a socket."); return }
     if Socket.connect(fd, to, 106) != 0 { sorry("AutoPair isn't running here, or is older than this. Open it first: open -a AutoPair"); return }
@@ -246,7 +252,7 @@ priv fn obey_words(h: u64, fd: i32, typed: Vec<str>) -> Result<Option<str>, str>
             }
             return .Ok(.None)
         }
-        "screenshot" | "click" | "move" | "drag" | "scroll" | "type" | "key" => ()
+        "screenshot" | "click" | "move" | "drag" | "drop" | "scroll" | "type" | "key" => ()
         _ => return .Err("I don't know '${words[0]}'. See: autopair help")
     }
     let .Some((_, size, _)) = looking else { return .Err("Not peeking at a Mac. Begin with: autopair peek --hidden") }
@@ -301,6 +307,18 @@ priv fn obey_words(h: u64, fd: i32, typed: Vec<str>) -> Result<Option<str>, str>
                 in_ms(i.to_u64() * 20, Kit.plain_block() { drive(h, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x: now_x, y: now_y }]) })
             }
             in_ms(240, Kit.plain_block() { drive(h, [autopair.Peeked.Mouse { how: .Up, button: 0, clicks: 1, x: to_x, y: to_y }]); answer_call(fd, true, "") })
+            return .Ok(.None)
+        }
+        "drop" => {
+            let (x, y) = pixel(words, 1, size) ?? return .Err(outside)
+            let files = words[3..].to_vec()
+            if files.is_empty() { return .Err("Which files? autopair drop X Y FILE…") }
+            for f in files { if (try std.sys.Fs.stat(f)).ok().is_none() { return .Err("$f isn't there") } }
+            drive(h, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x, y }, autopair.Peeked.DragIn { names: names_of([Source.At(f.clone()) for f in files]) }])
+            // Apps want to see them coming.
+            for i in 1u64..8 { in_ms(i * 60, Kit.plain_block() { drive(h, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x, y: y ^ (i % 2).to_u16() }]) }) }
+            with<()>(h) { mut a => a.peek.sending = files.clone() }
+            in_ms(600, Kit.plain_block() { match send_files(h, [Source.At(f.clone()) for f in with<Vec<str>>(h) { mut a => std.mem.take(mut a.peek.sending) }]) { .Ok(_) => answer_call(fd, true, ""), .Err(why) => answer_call(fd, false, why) } })
             return .Ok(.None)
         }
         _ => {

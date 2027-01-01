@@ -162,7 +162,50 @@ pub extern service Media {
     @objc("status") fn layer_status(l: Obj) -> i64
     @objc("flush") fn flush(l: Obj)
 
+    // Dragging files
+    @objc_class("NSFileManager") fn files_class() -> objc.ObjcClass
+    @objc("defaultManager") fn files(c: objc.ObjcClass) -> Obj
+    @objc("currentDirectoryPath") fn here(f: Obj) -> Obj
+    @objc("registerForDraggedTypes:") fn takes_drags(w: Obj, kinds: Obj)
+    @objc("draggingPasteboard") fn drag_board(info: Obj) -> Obj
+    @objc("draggingLocation") fn drag_place(info: Obj) -> objc.CgPoint
+    @objc("pasteboardItems") fn board_items(p: Obj) -> Option<Obj>
+    @objc("dataForType:") fn copied_data(p: Obj, kind: Obj) -> Option<Obj>
+    @objc_class("NSURL") fn url_class() -> objc.ObjcClass
+    @objc("URLWithString:") fn url(c: objc.ObjcClass, s: Obj) -> Option<Obj>
+    @objc("fileURLWithPath:") fn path_url(c: objc.ObjcClass, s: Obj) -> Obj
+    @objc("filePathURL") fn file_url(u: Obj) -> Option<Obj>
+    @objc("path") fn url_path(u: Obj) -> Option<Obj>
+    @objc("hasDirectoryPath") fn is_folder(u: Obj) -> bool
+    fn temporary() -> Obj = "NSTemporaryDirectory"
+    @objc_class("NSPanel") fn panel_class() -> objc.ObjcClass
+    @objc("setHidesOnDeactivate:") fn set_hides(w: Obj, yes: bool)
+    @objc("setLevel:") fn set_level(w: Obj, n: i64)
+    @objc("setOpaque:") fn set_solid(w: Obj, yes: bool)
+    @objc("orderFrontRegardless") fn show_anyway(w: Obj)
+    @objc("orderOut:") fn hide_out(w: Obj, s: Option<Obj>)
+    @objc_class("NSDraggingItem") fn drag_item_class() -> objc.ObjcClass
+    @objc("initWithPasteboardWriter:") fn init_drag_item(i: Obj, what: Obj) -> Obj
+    @objc("setDraggingFrame:contents:") fn set_drag_picture(i: Obj, move r: objc.CgRect, image: Obj)
+    @objc("beginDraggingSessionWithItems:event:source:") fn begin_drag(v: Obj, items: Obj, e: Obj, source: Obj) -> Obj
+    @objc("setAnimatesToStartingPositionsOnCancelOrFail:") fn set_flies_back(s: Obj, yes: bool)
+    fn method_u(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn method_b(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> bool>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn method_allows(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, i64) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn method_ended(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, f64, f64, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+
     // The window
+    @objc("setTitleVisibility:") fn set_title_hidden(w: Obj, n: i64)
+    @objc("standardWindowButton:") fn light(w: Obj, n: u64) -> Option<Obj>
+    @objc("setHidden:") fn set_hidden(v: Obj, yes: bool)
+    @objc("setMovable:") fn set_movable(w: Obj, yes: bool)
+    @objc("miniaturize:") fn minimize(w: Obj, s: Option<Obj>)
+    @objc("zoom:") fn zoom(w: Obj, s: Option<Obj>)
+    @objc("setFrameOrigin:") fn move_to(w: Obj, move p: objc.CgPoint)
+    @objc("setContentSize:") fn set_inside(w: Obj, move s: objc.CgSize)
+    @objc("inLiveResize") fn being_sized(w: Obj) -> bool
+    @objc("mouseLocation") fn mouse(c: objc.ObjcClass) -> objc.CgPoint
+    @objc("doubleValue") fn number_value(n: Obj) -> f64
     @objc_class("NSWindow") fn window_class() -> objc.ObjcClass
     @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: Obj, move r: objc.CgRect, style: u64, backing: u64, later: bool) -> Obj
     @objc("setReleasedWhenClosed:") fn set_released(w: Obj, yes: bool)

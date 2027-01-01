@@ -54,6 +54,20 @@ pub const PEEK_LONGEST: u64 = 33_554_432
     Snapped { png: Vec<u8> }
     /// It ends here, and why.
     Bye { why: str }
+    /// Where the lent window has its buttons to close, minimize and zoom it, on the picture. None: it has no such buttons.
+    Lights { all: Vec<Spot> }
+    /// The guest drags the lent window by its title bar. It stays where it is, and theirs moves.
+    Moving
+    /// Files are dragged over the picture, and away again.
+    DragIn { names: Vec<str> }
+    DragOut
+    /// They were dropped. First a piece of each, one after the other, then the word that it's all.
+    Piece { file: u16, bytes: Vec<u8> }
+    Dropped
+}
+/// Which of the three buttons is there, with a little room around them, as they are easy to miss.
+pub fn light_at(all: [Spot], x: f64, y: f64) -> Option<u64> {
+    all.find_index({ s => x >= s.x.to_f64() - 3.0 && y >= s.y.to_f64() - 3.0 && x <= (s.x + s.w).to_f64() + 3.0 && y <= (s.y + s.h).to_f64() + 3.0 })
 }
 
 /// A window somebody could look at.
@@ -148,6 +162,12 @@ pub fn Peeked.frame(p: Peeked) -> Vec<u8> {
         .Snap => out.push_byte(14)
         .Snapped { png } => { out.push_byte(15); out.push_bytes(png) }
         .Bye { why } => { out.push_byte(16); out.push_str(why) }
+        .Lights { all } => { out.push_byte(17); for s in all { for n in [s.x, s.y, s.w, s.h] { out.push_u16_be(std.num.clamp(n, 0, 65535).to_u16()) } } }
+        .Moving => out.push_byte(18)
+        .DragIn { names } => { out.push_byte(19); out.push_str(std.text.join(names, "/")) }
+        .DragOut => out.push_byte(20)
+        .Piece { file, bytes } => { out.push_byte(21); out.push_u16_be(file); out.push_bytes(bytes) }
+        .Dropped => out.push_byte(22)
     }
     out.put_u32_be(0, (out.len() - 4).to_u32())
     std.bytes.Bytes.into_vec(move out)
@@ -160,6 +180,7 @@ pub fn peek_length(head: [u8]) -> Option<u64> {
 }
 priv fn number(b: [u8]) -> u64 { let n: u64 = 0; for x in b { n = (n << 8) | x.to_u64() }; n }
 
+priv fn pair(b: [u8], at: u64) -> i64 { number(b[at..at + 2]).to_i64() }
 pub fn Peeked.read(b: [u8]) -> Option<Peeked> {
     if b.is_empty() { return .None }
     let r = b[1..]
@@ -201,6 +222,16 @@ pub fn Peeked.read(b: [u8]) -> Option<Peeked> {
         14 => if r.is_empty() { .Some(.Snap) } else { .None }
         15 => .Some(.Snapped { png: r.to_vec() })
         16 => .Some(.Bye { why: std.text.from_utf8_slice(r) ?? return .None })
+        17 => {
+            if r.len() % 8 != 0 || r.len() > 24 { return .None }
+            .Some(.Lights { all: [Spot { x: pair(r, i * 8), y: pair(r, i * 8 + 2), w: pair(r, i * 8 + 4), h: pair(r, i * 8 + 6), full: false } for i in 0u64..r.len() / 8] })
+        }
+        18 => .Some(.Moving)
+        // No file has a slash in its name.
+        19 => .Some(.DragIn { names: std.text.split(std.text.from_utf8_slice(r) ?? return .None, "/") })
+        20 => .Some(.DragOut)
+        21 => if r.len() < 2 { .None } else { .Some(.Piece { file: number(r[0..2]).to_u16(), bytes: r[2..].to_vec() }) }
+        22 => .Some(.Dropped)
         _ => .None
     }
 }

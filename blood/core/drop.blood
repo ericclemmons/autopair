@@ -1,0 +1,89 @@
+/// Files a guest drags over the picture. This Mac does a real drag of its own with them, so that apps light up as they always do.
+/// The files arrive when the guest lets go, and only then does this Mac's mouse. macOS begins and ends a drag whenever it likes,
+/// and the guest may be back with other files before the last ones are dealt with.
+namespace autopair
+
+@derive(Copy, Eq, Show) pub enum CarryEvent {
+    /// The guest drags files over the picture.
+    In
+    /// And away again, or they are gone.
+    Out
+    /// They let go, and every file is here in full.
+    Arrived
+    /// macOS began a drag with our press, or it's over. It may say so when we're at the next one already.
+    Began { turn: u32 }
+    Ended { turn: u32 }
+    Tick
+}
+@derive(Copy, Eq, Show) pub enum CarryEffect {
+    /// Press our own mouse button, on something that can be dragged: the files of this turn.
+    Press { turn: u32 }
+    /// Let the button go, which drops them.
+    LetGo
+    /// Call the drag off. The button stays down until macOS has done so: otherwise it would be a drop, of files that aren't here.
+    CallOff
+}
+@derive(Copy, Eq, Show) priv enum CarryStage { Idle, Pressing, Holding, Ending }
+@derive(Copy) pub struct Carry {
+    /// Which files: each time the guest comes in, they're others.
+    pub turn: u32
+    priv wanted: bool, priv arrived: bool, priv stage: CarryStage, priv down: bool, priv held: u32, priv due: Option<u64>
+}
+pub fn Carry.new() -> Carry { Carry { turn: 0, wanted: false, arrived: false, stage: .Idle, down: false, held: 0, due: .None } }
+/// macOS didn't do its part.
+const CARRY_PATIENCE: u64 = 2000
+
+pub fn Carry.next(c: Carry) -> Option<u64> { c.due }
+/// Whether our button is down for it.
+pub fn Carry.holds(c: Carry) -> bool { c.stage == .Pressing || c.stage == .Holding }
+
+pub fn Carry.step(mut c: Carry, now: u64, e: CarryEvent) -> Vec<CarryEffect> {
+    match e {
+        .In => { c.turn += 1; c.wanted = true; c.arrived = false }
+        .Out => c.wanted = false
+        .Arrived => c.arrived = true
+        .Began { turn } => if c.stage == .Pressing && turn == c.held { c.stage = .Holding; c.due = .None }
+        .Ended { turn } => if turn == c.held {
+            // Somebody at this Mac may have ended it.
+            if c.stage == .Holding && c.held == c.turn { c.wanted = false }
+            let down = c.down
+            c.down = false
+            c.stage = .Idle
+            c.due = .None
+            // The next one begins with the next tick.
+            if down { c.due = .Some(now); return [.LetGo] }
+        }
+        .Tick => if c.due is .Some(at) && at <= now {
+            c.due = .None
+            let (pressing, down) = (c.stage == .Pressing, c.down)
+            c.stage = .Idle
+            c.down = false
+            if pressing && c.held == c.turn { c.wanted = false }
+            if down { c.due = .Some(now); return [.LetGo] }
+        }
+    }
+    if c.stage == .Idle && c.wanted {
+        c.stage = .Pressing
+        c.held = c.turn
+        c.due = .Some(now + CARRY_PATIENCE)
+        c.down = true
+        return [.Press { turn: c.turn }]
+    }
+    if c.stage != .Holding { return [] }
+    if !c.wanted || c.held != c.turn { return c.end(now, .CallOff) }
+    if c.arrived { c.wanted = false; return c.end(now, .LetGo) }
+    []
+}
+priv fn Carry.end(mut c: Carry, now: u64, how: CarryEffect) -> Vec<CarryEffect> {
+    c.stage = .Ending
+    c.down = how == .CallOff
+    c.due = .Some(now + CARRY_PATIENCE)
+    [how]
+}
+
+/// What a file from another Mac may be called here: a name, and never a way to somewhere else.
+pub fn safe_name(name: str) -> str {
+    let parts = std.text.split(name, "/")
+    let last = parts[parts.len() - 1].clone()
+    if last.is_empty() || last == "." || last == ".." || last.len() > 255 || last.contains("\0") { "File" } else { last }
+}

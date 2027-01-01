@@ -185,14 +185,17 @@ async function peeking({ a, b, until, stays }) {
   await a.tell("menu")
   await until("the menu says what A uses", () => /You're using Pretend App/.test(a.log) || /✓ Pretend App/.test(a.log))
   // Impatient clicks: only the last one counts, and nothing stays behind.
-  await a.tell(["peek", "window", "peek"].map((w) => `${w}:${b.settings.id}${w === "window" ? ":7" : ""}`).join("\n"))
-  await until("three clicks in a row end with the last one", () => views() === 4 && opened() === ended() + 1)
+  // Often, as the requests only sometimes overtake each other.
+  for (let i = 1; i <= 6; i++) {
+    await a.tell(["peek", "window", "peek"].map((w) => `${w}:${b.settings.id}${w === "window" ? ":7" : ""}`).join("\n"))
+    await until(`three clicks in a row end with the last one, ${i}`, () => views() === 3 + i && opened() === ended() + 1)
+  }
   await a.tell(`peek:${b.settings.id}`)
-  await stays("a click on what's open already opens nothing new", () => opened() === ended() + 1 && views() === 4, 1.5)
+  await stays("a click on what's open already opens nothing new", () => opened() === ended() + 1 && views() === 9, 1.5)
   await a.tell("peek-leave", `window:${b.settings.id}:7`, "peek-leave")
   await stays("a window that's closed before B answers stays closed", () => opened() === ended(), 3)
   await a.tell(`peek:${b.settings.id}`)
-  await until("and the next one works", () => views() === 5)
+  await until("and the next one works", () => views() === 10)
   await b.tell("peeking:off")
   await until("B doesn't allow it any more, and A says why it's over", () => opened() === ended() && /Remote Control Ended: B.*not allowed any more/.test(a.log))
 }
@@ -210,7 +213,7 @@ async function commands({ a, b, until }) {
   await says("status names both", ["status"], (s) => /This Mac: A.*Other Mac: B.*, reachable/s.test(s))
   await says("B hasn't allowed it, for windows", ["windows"], (s) => s.includes("Allow Remote Control"), false)
   await says("nor for its screen", ["peek", "--hidden"], (s) => s.includes("Allow Remote Control"), false)
-  await says("the diagnostics of both", ["diagnostics"], (s) => s.includes("===== A (This Mac) =====") && /===== B.* =====/.test(s))
+  await says("the diagnostics of both", ["diagnostics"], (s) => /===== A.* \(This Mac\) =====/.test(s) && /===== B.* =====/.test(s))
   await b.tell("peeking:on")
   await says("A lists B's windows", ["windows", "b,"], (s) => s === "7\tPretend App\tPretend Window")
   if (b.log.includes("Pretend Window")) throw new Error("window titles are in the diagnostics")
@@ -229,6 +232,12 @@ async function commands({ a, b, until }) {
   await says("a key", ["key", "cmd+t"], () => true)
   await says("a drag", ["drag", "10", "10", "300", "300"], () => true)
   await says("a scroll", ["scroll", "300", "300", "-5"], () => true)
+  const [one, two] = ["Grüße 1.txt", "big.bin"].map((n) => join(a.dir, n))
+  writeFileSync(one, "hello")
+  writeFileSync(two, Buffer.alloc(3_000_000, 7))
+  await says("dropping files", ["drop", "300", "300", one, two], () => true)
+  await says("one that isn't there", ["drop", "300", "300", join(a.dir, "nope")], (s) => s.includes("isn't there"), false)
+  await until("B has them, whole", () => b.log.includes("they dropped 2 files, 3000005 bytes"))
   await until("B hears the words and the key", () => b.log.includes("they typed Grüße --hidden 👋") && b.log.includes("peek: key 17 down") && b.log.includes("peek: key 55 up 0"))
   await says("A leaves", ["leave"], () => true)
   await until("B notices", () => /stopped looking after \d+/.test(b.log))

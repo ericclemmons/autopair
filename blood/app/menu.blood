@@ -32,6 +32,12 @@ pub extern service Calls {
     fn on_a_screen(window: u32) -> i32 = "ap_on_a_screen"
     @c_symbol("ap_leave") fn leave() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_window_behind") fn window_behind() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_drag_in") fn drag_in() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> u64>
+    @c_symbol("ap_drag_on") fn drag_on() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> u64>
+    @c_symbol("ap_drag_out") fn drag_out() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
+    @c_symbol("ap_dropped") fn dropped() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> bool>
+    @c_symbol("ap_drag_allows") fn drag_allows() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, i64) -> u64>
+    @c_symbol("ap_drag_ended") fn drag_ended() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, f64, f64, u64) -> ()>
     @c_symbol("ap_listen") fn listen() -> std.ffi.CFn<fn(u64) -> ()>
     fn method0(cls: objc.ObjcClass, sel: objc.ObjcSel, f: std.ffi.CFn<fn(Obj, objc.ObjcSel) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
 }
@@ -61,8 +67,14 @@ pub fn make_classes() needs { Os } {
         && Kit.method(c, sel(c"windowDidResize:"), Calls.window_sized(), one)
         && Kit.method(c, sel(c"leave:"), Calls.leave(), one)
         && Kit.method(c, sel(c"windowDidResignKey:"), Calls.window_behind(), one)
+        && Media.method_u(c, sel(c"draggingEntered:"), Calls.drag_in(), c"Q@:@")
+        && Media.method_u(c, sel(c"draggingUpdated:"), Calls.drag_on(), c"Q@:@")
+        && Kit.method(c, sel(c"draggingExited:"), Calls.drag_out(), one)
+        && Media.method_b(c, sel(c"performDragOperation:"), Calls.dropped(), c"B@:@")
+        && Media.method_allows(c, sel(c"draggingSession:sourceOperationMaskForDraggingContext:"), Calls.drag_allows(), c"Q@:@q")
+        && Media.method_ended(c, sel(c"draggingSession:endedAtPoint:operation:"), Calls.drag_ended(), c"v@:@{CGPoint=dd}Q")
     assert ok
-    for p in [c"SCStreamOutput", c"SCStreamDelegate", c"NSWindowDelegate"] { if Media.protocol(p) is .Some(x) { let _ = Media.add_protocol(c, x) } }
+    for p in [c"SCStreamOutput", c"SCStreamDelegate", c"NSWindowDelegate", c"NSDraggingSource"] { if Media.protocol(p) is .Some(x) { let _ = Media.add_protocol(c, x) } }
     Kit.register_class(c)
     let row = Kit.new_class(Kit.view_class(), c"AutoPairRow", 0)
     let drawn = Calls.method0(row, sel(c"drawRect:"), Calls.row(), c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}") && Kit.method(row, sel(c"mouseUp:"), Calls.row_up(), one)
