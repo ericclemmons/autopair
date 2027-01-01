@@ -1,0 +1,237 @@
+/// Files dragged from one Mac to the other. `core/drop.blood` says when this Mac presses and lets go of its own mouse button for it.
+namespace app
+
+/// More than this at once takes too long without a word about how far it is.
+const DROP_MOST: u64 = 209_715_200
+const PIECE: u64 = 1_048_576
+
+/// A file to send: where it is, or what's in it.
+pub enum Source { At(str), Holds { name: str, bytes: Vec<u8> } }
+priv fn Source.name(s: Source) -> str { match s { .At(path) => autopair.safe_name(path), .Holds { name, .. } => name.clone() } }
+
+// ── Sending ─────────────────────────────────────────────────────────────────
+
+/// Files somebody drags, or a picture that isn't a file yet. Folders can't be sent.
+priv fn dragged(info: Obj) -> Vec<Source> needs { Os } {
+    let p = Media.drag_board(info)
+    let out: Vec<Source> = []
+    if Media.board_items(p) is .Some(items) {
+        for i in 0u64..Kit.count(items) {
+            let .Some(words) = Media.copied(Kit.at(items, i), ns("public.file-url")) else { continue }
+            let .Some(link) = Media.url(Media.url_class(), words) else { continue }
+            // Finder gives files by number.
+            let .Some(there) = Media.file_url(link) else { continue }
+            let path = text(Media.url_path(there))
+            if (try std.sys.Fs.stat(path)).ok() is .Some(st) && !Media.is_folder(there) { out.push(.At(path)) }
+        }
+    }
+    if !out.is_empty() { return out }
+    if Media.copied_data(p, ns("public.png")) is .Some(d) { return [.Holds { name: "Image.png", bytes: bytes_of(d) }] }
+    if Media.copied_data(p, ns("public.tiff")) is .Some(d) && Media.bitmap_of(Media.bitmap_class(), d) is .Some(b) {
+        return [.Holds { name: "Image.png", bytes: bytes_of(Kit.encoded(b, 4, Kit.dictionary(Kit.dictionary_class()))) }]
+    }
+    out
+}
+/// The words for it, or why they can't be sent.
+pub fn send_files(h: u64, all: [Source]) -> Result<str, str> needs { Os } {
+    let whole: Vec<Vec<u8>> = []
+    let total: u64 = 0
+    for s in all {
+        let bytes = match s {
+            .Holds { bytes, .. } => bytes.clone()
+            .At(path) => {
+                let st = (try std.sys.Fs.stat(path)).ok() ?? { drive(h, [autopair.Peeked.DragOut]); return .Err("$path isn't there.") }
+                if st.len + total > DROP_MOST { drive(h, [autopair.Peeked.DragOut]); return .Err("That's more than 200 MB at once.") }
+                std.sys.Fs.read(path) ?? { drive(h, [autopair.Peeked.DragOut]); return .Err("AutoPair can't read $path.") }
+            }
+        }
+        total += bytes.len()
+        whole.push(bytes)
+    }
+    for i in 0u64..whole.len() {
+        let at: u64 = 0
+        while at < whole[i].len() {
+            let to = std.num.min(at + PIECE, whole[i].len())
+            drive(h, [autopair.Peeked.Piece { file: i.to_u16(), bytes: whole[i][at..to].to_vec() }])
+            at = to
+        }
+    }
+    drive(h, [autopair.Peeked.Dropped])
+    log(h, "peek: sent ${whole.len()} files, $total bytes")
+    .Ok("")
+}
+pub fn names_of(all: [Source]) -> Vec<str> { [s.name() for s in all] }
+
+/// Files over our window: the pointer there goes along, and the apps there see them.
+@c_fn("ap_drag_in") pub fn drag_in_cb(this: Obj, cmd: objc.ObjcSel, info: Obj) -> u64 {
+    provide { Os } {
+        let h = home_of(this)
+        let all = dragged(info)
+        if all.is_empty() || !drag_to(h, info) { return 0 }
+        drive(h, [autopair.Peeked.DragIn { names: names_of(all) }])
+        1
+    }
+}
+@c_fn("ap_drag_on") pub fn drag_on_cb(this: Obj, cmd: objc.ObjcSel, info: Obj) -> u64 {
+    provide { Os } { if drag_to(home_of(this), info) { 1 } else { 0 } }
+}
+@c_fn("ap_drag_out") pub fn drag_out_cb(this: Obj, cmd: objc.ObjcSel, info: Obj) {
+    provide { Os } { drive(home_of(this), [autopair.Peeked.DragOut]) }
+}
+@c_fn("ap_dropped") pub fn dropped_cb(this: Obj, cmd: objc.ObjcSel, info: Obj) -> bool {
+    provide { Os } {
+        let h = home_of(this)
+        let _ = drag_to(h, info)
+        let all = dragged(info)
+        let said = send_files(h, all)
+        if (with<Option<Obj>>(h) { mut a => for v in a.peek.view { return v.window }; .None }) is .Some(w) && peeks_for_real(h) { Kit.activate(Kit.app(Kit.app_class()), true); Media.to_front(w, .None) }
+        if said is .Err(why) { with<()>(h) { mut a => a.peek.sorry = why.clone() }; in_ms(1, Kit.plain_block() { say(h, "Couldn't Send the Files", with<str>(h) { mut a => a.peek.sorry.clone() }) }); return false }
+        true
+    }
+}
+/// `false`: there's no picture to drop them on.
+priv fn drag_to(h: u64, info: Obj) -> bool needs { Os } {
+    let w = with<Option<Obj>>(h) { mut a => for v in a.peek.view { if v.shown > 0 { return v.window } }; .None } ?? return false
+    let (x, y) = spot_on(h, w, Media.drag_place(info)) ?? return false
+    if (with<bool>(h) { mut a => for v in mut a.peek.view { return std.mem.replace(mut v.over, (x, y)) != (x, y) }; false }) { drive(h, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x, y }]) }
+    true
+}
+
+// ── Getting them ────────────────────────────────────────────────────────────
+
+/// Empty until they're dropped: apps already want to know what's coming.
+pub fn files_coming(h: u64, names: Vec<str>) needs { Os } {
+    let folder = "${text(.Some(Media.temporary()))}AutoPair"
+    let here = "$folder/${std.enc.hex_str(random(6))}"
+    let bag: Vec<str> = []
+    try {
+        if !(std.sys.Fs.exists(folder) ?? false) { std.sys.Fs.create_dir_mode(folder, 0o700)? }
+        std.sys.Fs.create_dir_mode(here, 0o700)?
+        for n in names {
+            let name = autopair.safe_name(n)
+            let path = if bag.contains("$here/$name") { "$here/${bag.len()} $name" } else { "$here/$name" }
+            std.sys.Fs.write(path, [])?
+            bag.push(path)
+        }
+    } catch { std.sys.IoError { .. } => { log(h, "peek: couldn't make room for their files"); return } }
+    with<()>(h) { mut a => a.peek.bag = bag.clone() }
+    log(h, "peek: they drag ${bag.len()} files")
+    // A button that still counts as held would come up in the middle of our drag, and that's a drop.
+    let (stale, at) = with<(Vec<u8>, objc.CgPoint)>(h) { mut a => for x in mut a.peek.host { return (std.mem.take(mut x.buttons), x.at) }; ([], objc.CgPoint { x: 0.0, y: 0.0 }) }
+    if (with<bool>(h) { mut a => a.peek.hands && !a.peek.carry.holds() }) { for b in stale { click(.Up, .Some(b), 1, at, 0) } }
+    carry(h, .In)
+}
+pub fn piece_came(h: u64, file: u16, bytes: [u8]) needs { Os } {
+    let path = with<Option<str>>(h) { mut a => if file.to_u64() < a.peek.bag.len() { .Some(a.peek.bag[file.to_u64()].clone()) } else { .None } } ?? return
+    try {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch { std.sys.IoError { .. } => log(h, "peek: couldn't keep a piece of their file") }
+}
+pub fn files_came(h: u64) needs { Os } {
+    let total: u64 = 0
+    let bag = with<Vec<str>>(h) { mut a => a.peek.bag.clone() }
+    for f in bag { if (try std.sys.Fs.stat(f)).ok() is .Some(st) { total += st.len } }
+    log(h, "peek: they dropped ${bag.len()} files, $total bytes")
+    carry(h, .Arrived)
+}
+
+// ── Our own drag with them ──────────────────────────────────────────────────
+
+pub fn carry(h: u64, e: autopair.CarryEvent) needs { Os } {
+    if !(with<bool>(h) { mut a => a.peek.hands }) { return }
+    let t = now()
+    let all = with<Vec<autopair.CarryEffect>>(h) { mut a => a.peek.carry.step(t, e) }
+    for x in all {
+        match x {
+            .Press { turn } => press_files(h, turn)
+            .LetGo => {
+                let at = with<objc.CgPoint>(h) { mut a => a.peek.hand }
+                if (with<bool>(h) { mut a => a.peek.dragging && !a.peek.refuses }) {
+                    // Whoever it's for has to notice where it is first.
+                    for _ in 0u64..2 { click(.Move, .Some(0), 1, at, 0) }
+                    in_ms(120, Kit.plain_block() { click(.Up, .Some(0), 1, at, 0) })
+                } else { put_source_away(h); click(.Up, .Some(0), 1, at, 0) }
+            }
+            .CallOff => {
+                // From now on no app may take them, should the button come up before macOS has heard of it.
+                with<()>(h) { mut a => a.peek.refuses = true }
+                press(53, true, 0)
+                press(53, false, 0)
+            }
+        }
+    }
+    if (with<Option<u64>>(h) { mut a => a.peek.carry.next() }) is .Some(at) { carry_later(h, std.num.max(at, t) - t + 1) }
+}
+priv fn carry_later(h: u64, ms: u64) needs { Os } { in_ms(ms, Kit.plain_block() { carry(h, .Tick) }) }
+
+/// A tiny window that nobody sees, under the pointer, to press on. It never takes the keyboard from the app that gets the files.
+priv fn press_files(h: u64, turn: u32) needs { Os } {
+    put_source_away(h)
+    let (at, me) = with<(objc.CgPoint, Obj)>(h) { mut a => (a.peek.hand, a.delegate) }
+    let tall = Media.display_bounds(Media.main_display()).size.height
+    // Borderless, and it doesn't make us the app in front.
+    let w = Media.init_window(Kit.alloc(Media.panel_class()), rect(at.x - 10.0, tall - at.y - 10.0, 20.0, 20.0), 128, 2, false)
+    Media.set_released(w, false)
+    Media.set_hides(w, false)
+    Media.set_level(w, 101)
+    Media.set_solid(w, false)
+    Media.set_background(w, color(0x000000, 0.02))
+    Media.set_behavior(w, 1)
+    Media.show_anyway(w)
+    let handler = Media.event_block { e => if Media.event_window(e) is .Some(x) && x == w { begin_drag(h, turn, w, me, e); .None } else { .Some(e) } }
+    let events = Media.on_events(Media.event_class(), 2, handler)
+    objc.block_release(move handler)
+    if events is .Some(x) { let _ = Kit.keep(x) }
+    with<()>(h) { mut a => a.peek.source = .Some(w); a.peek.source_events = events; a.peek.dragging = false; a.peek.refuses = false }
+    click(.Move, .None, 0, at, 0)
+    in_ms(60, Kit.plain_block() { if (with<bool>(h) { mut a => a.peek.source == .Some(w) && a.peek.carry.holds() }) { click(.Down, .Some(0), 1, at, 0) } })
+}
+priv fn begin_drag(h: u64, turn: u32, w: Obj, me: Obj, e: Obj) needs { Os } {
+    if (with<bool>(h) { mut a => a.peek.dragging }) { return }
+    let items = Kit.array(Kit.array_class())
+    let nothing = Kit.autorelease(Kit.new(Kit.image_class()))
+    for path in (with<Vec<str>>(h) { mut a => a.peek.bag.clone() }) {
+        let i = Kit.autorelease(Media.init_drag_item(Kit.alloc(Media.drag_item_class()), Media.path_url(Media.url_class(), ns(path))))
+        Media.set_drag_picture(i, rect(10.0, 10.0, 1.0, 1.0), nothing)
+        Kit.push(items, i)
+    }
+    if Kit.count(items) == 0 { return }
+    let s = Media.begin_drag(Media.content_view(w), items, e, me)
+    Media.set_flies_back(s, false)
+    Media.hide_out(w, .None)
+    with<()>(h) { mut a => a.peek.dragging = true; a.peek.drags.push((s.raw, turn)) }
+    in_ms(1, Kit.plain_block() {
+        carry(h, .Began { turn })
+        // The pointer may be somewhere else by now.
+        if (with<bool>(h) { mut a => a.peek.carry.holds() }) { click(.Move, .Some(0), 1, with<objc.CgPoint>(h) { mut a => a.peek.hand }, 0) }
+    })
+}
+priv fn put_source_away(h: u64) needs { Os } {
+    let (w, m) = with<(Option<Obj>, Option<Obj>)>(h) { mut a => (std.mem.replace(mut a.peek.source, .None), std.mem.replace(mut a.peek.source_events, .None)) }
+    if m is .Some(x) { Media.stop_events(Media.event_class(), x); Kit.drop(x) }
+    if w is .Some(x) { Media.close(x); Kit.drop(x) }
+    with<()>(h) { mut a => a.peek.dragging = false }
+}
+/// Apps may copy the files.
+@c_fn("ap_drag_allows") pub fn drag_allows_cb(this: Obj, cmd: objc.ObjcSel, session: Obj, where_: i64) -> u64 {
+    provide { Os } { if (with<bool>(home_of(this)) { mut a => a.peek.refuses }) { 0 } else { 1 } }
+}
+@c_fn("ap_drag_ended") pub fn drag_ended_cb(this: Obj, cmd: objc.ObjcSel, session: Obj, x: f64, y: f64, how: u64) {
+    provide { Os } {
+        let h = home_of(this)
+        let raw = session.raw
+        in_ms(1, Kit.plain_block() {
+            let turn = with<Option<u32>>(h) { mut a =>
+                let i = a.peek.drags.find_index({ d => d.0 == raw }) ?? return .None
+                let t = a.peek.drags[i].1
+                a.peek.drags.retain({ d => d.0 != raw })
+                .Some(t)
+            }
+            log(h, "peek: the files were ${if how == 0 { "not taken" } else { "taken" }}")
+            put_source_away(h)
+            if turn is .Some(t) { carry(h, .Ended { turn: t }) }
+        })
+    }
+}

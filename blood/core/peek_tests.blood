@@ -129,3 +129,26 @@ test "a modifier counts at once in a drag, and Caps Lock always" {
     assert m.pressed(58, true)
     assert m.pressed(57, false)
 }
+
+test "files and buttons cross over, whatever they are called" {
+    let all: Vec<Peeked> = [
+        .Lights { all: [Spot { x: 20, y: 18, w: 14, h: 14, full: false }, Spot { x: 40, y: 18, w: 14, h: 14, full: false }] }, .Lights { all: [] }, .Moving
+        .DragIn { names: ["Screenshot 2026-12-31 at 7.17.39\u{202F}PM.png", "Grüße 👋.txt"] }, .DragOut, .Piece { file: 1, bytes: [0u8, 255] }, .Piece { file: 0, bytes: [] }, .Dropped
+    ]
+    for p in all { assert Peeked.read(p.frame()[4..]) == .Some(p.clone()) }
+    assert Peeked.read([17u8, 1]).is_none()
+    assert Peeked.read([21u8, 1]).is_none()
+}
+test "a name from another Mac stays in its folder" {
+    assert safe_name("../../.zshrc") == ".zshrc"
+    assert safe_name("..") == "File"
+    assert safe_name("") == "File"
+    assert safe_name("Room Swap.pdf") == "Room Swap.pdf"
+}
+test "the three buttons of a window" {
+    let all = [Spot { x: 20, y: 18, w: 14, h: 14, full: false }, Spot { x: 40, y: 18, w: 14, h: 14, full: false }]
+    assert light_at(all, 27.0, 25.0) == .Some(0u64)
+    assert light_at(all, 47.0, 16.0) == .Some(1u64)
+    assert light_at(all, 80.0, 25.0).is_none()
+    assert light_at([], 27.0, 25.0).is_none()
+}

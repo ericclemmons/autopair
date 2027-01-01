@@ -16,9 +16,11 @@ priv struct Waiting { ask: u32, talk: u32, from: str, devices: Vec<str> }
 pub enum Listing { Asking, Here { all: Vec<autopair.Shared> }, Refused { why: str } }
 /// `asking`: what we know may be old, but it stays until the answer comes.
 priv struct Listed { id: str, now: Listing, asking: bool, menu: Option<Obj> }
-pub struct Net { pub found: Vec<Found>, priv lists: Vec<Listed>, priv talks: Vec<Talk>, priv rounds: Vec<Round>, priv waiting: Vec<Waiting> }
+pub struct Net { pub found: Vec<Found>, priv lists: Vec<Listed>, priv talks: Vec<Talk>, priv rounds: Vec<Round>, priv waiting: Vec<Waiting>
+    /// What to ask for as soon as the last answer is here.
+    priv next_peek: Option<(str, str, u32)> }
 
-pub fn Net.new() -> Net { Net { found: [], lists: [], talks: [], rounds: [], waiting: [] } }
+pub fn Net.new() -> Net { Net { found: [], lists: [], talks: [], rounds: [], waiting: [], next_peek: .None } }
 
 pub const ANSWERS_WITHIN: u64 = 8000
 /// Asked while the Mac is held awake.
@@ -168,7 +170,14 @@ pub fn pair_mac(h: u64, id: str, code: str) needs { Os } {
 }
 
 /// Asks a Mac to show its screen or a window, of this size.
+/// One at a time: each has a line of its own, and the last to arrive there counts, whichever was asked first.
 pub fn ask_to_peek(h: u64, id: str, wish: str, view: u32) needs { Os } {
+    let busy = with<bool>(h) { mut a =>
+        if !a.net.talks.any({ t => if t.why is .Peek { with: other, .. } { other == id } else { false } }) { return false }
+        a.net.next_peek = .Some((id.clone(), wish.clone(), view))
+        true
+    }
+    if busy { return }
     let nonce = random(16)
     let at = wall()
     let ready = with<Option<(Obj, autopair.Message)>>(h) { mut a =>
@@ -308,14 +317,19 @@ priv fn end(h: u64, id: u32, m: Option<autopair.Message>) needs { Os } {
         }
         .Peek { with: other, view } => {
             let at = wall()
-            let .Some(x) = m else { peek_refused(h, other, "silent", view); return }
             let said = with<Option<str>>(h) { mut a =>
+                let .Some(x) = m else { return .None }
                 if x.senderID != other || !a.trust.believes(x, x.action, at) { return .None }
                 let words = x.addresses.clone() ?? []
                 if words.len() == 1 && (x.action == "peeking" || x.action == "peekRefused") { .Some("${x.action}:${words[0]}") } else { .None }
             }
             let parts = std.text.splitn(said ?? "peekRefused:silent", ":", 2)
             if parts[0] == "peeking" { start_viewing(h, other, parts[1], view) } else { peek_refused(h, other, parts[1], view) }
+            let next = with<Option<(str, str, u32)>>(h) { mut a =>
+                let n = std.mem.replace(mut a.net.next_peek, .None) ?? return .None
+                if a.peek.views(n.2) { .Some(n) } else { .None }
+            }
+            if next is .Some((to, wish, later)) { ask_to_peek(h, to, wish, later) }
         }
         .Windows { with: other } => {
             let at = wall()

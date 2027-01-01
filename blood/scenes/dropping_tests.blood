@@ -1,0 +1,120 @@
+/// Files dragged from the guest's Mac, on the real `core` and a made-up macOS that begins and ends drags late, or not at all.
+namespace scenes
+
+priv struct Desk {
+    now: u64, carry: autopair.Carry, late: u64, ends: u64, deaf: u64, presses: u64
+    button: bool
+    /// The drag that runs, by its turn; and what macOS says later.
+    drag: Option<u32>, coming: Vec<(u64, autopair.CarryEvent)>
+    /// The guest's files: the turn they're at, whether they still want it, and whether the files are here.
+    escaped: Option<u64>, turn: u32, full: Vec<u32>, dropped: Vec<u32>, called_off: u64, broken: Vec<(str, bool)>
+}
+@derive(Copy, Eq, Show) enum Hand { Enter, Leave, Drop, Escape, Wait(u64) }
+
+priv fn desk(late: u64, ends: u64, deaf: u64) -> Desk {
+    Desk { now: 1000, carry: autopair.Carry.new(), late, ends, deaf, presses: 0, button: false, drag: .None, coming: [], escaped: .None, turn: 0, full: [], dropped: [], called_off: 0, broken: [] }
+}
+priv fn Desk.rule(mut d: Desk, what: str, holds: bool) { d.broken.push((what.clone(), holds)) }
+priv fn Desk.hear(mut d: Desk, e: autopair.CarryEvent) { for x in d.carry.step(d.now, e) { d.does(x) } }
+priv fn Desk.does(mut d: Desk, x: autopair.CarryEffect) {
+    match x {
+        .Press { turn } => {
+            d.rule("our button isn't down twice", !d.button)
+            d.rule("one drag at a time", d.drag.is_none())
+            d.button = true
+            d.presses += 1
+            if d.presses != d.deaf { d.coming.push((d.now + d.late, .Began { turn })) }
+        }
+        .LetGo => {
+            // macOS didn't react to Escape for 2 seconds, and our button has to come up sometime. By then no app may take the files.
+            let given_up = if d.escaped is .Some(at) { d.now >= at + 2000 } else { false }
+            if d.drag is .Some(t) && !given_up {
+                d.rule("only whole files are dropped", d.full.contains(t))
+                d.rule("nothing is dropped twice", !d.dropped.contains(t))
+                d.dropped.push(t)
+            }
+            d.up()
+        }
+        // Escape. What's under the pointer stays a target until macOS has dealt with it: an early end of our press would be a drop.
+        .CallOff => {
+            d.called_off += 1
+            d.escaped = .Some(d.now)
+            if d.drag is .Some(turn) { d.coming.push((d.now + d.ends, .Ended { turn })) }
+        }
+    }
+}
+priv fn Desk.up(mut d: Desk) {
+    d.button = false
+    // What we pressed on goes with it, so no drag begins any more.
+    d.coming.retain({ c => !(c.1 is .Began { .. }) })
+    if d.drag is .Some(turn) { d.drag = .None; if d.escaped.is_none() { d.coming.push((d.now + d.ends, .Ended { turn })) } }
+}
+priv fn Desk.pass(mut d: Desk, until: u64) {
+    loop {
+        let at = std.u64.MAX
+        if d.carry.next() is .Some(t) { at = t }
+        for (t, _) in d.coming { at = std.num.min(at, t) }
+        if at > until { break }
+        d.now = std.num.max(d.now, at)
+        let due = [e for (t, e) in d.coming if t <= d.now]
+        d.coming.retain({ c => c.0 > at })
+        for e in due {
+            if e is .Began { turn } { d.drag = .Some(turn); d.escaped = .None }
+            if e is .Ended { turn } && d.drag == .Some(turn) { d.drag = .None }
+            d.hear(e)
+        }
+        d.hear(.Tick)
+    }
+    d.now = until
+}
+priv fn Desk.turn(mut d: Desk, x: Hand) {
+    match x {
+        .Enter => { d.turn += 1; d.hear(.In) }
+        .Leave => d.hear(.Out)
+        .Drop => { d.full.push(d.turn); d.hear(.Arrived) }
+        .Escape => if d.drag is .Some(turn) { if d.escaped.is_none() { d.escaped = .Some(d.now) }; d.coming.push((d.now + d.ends, .Ended { turn })) }
+        .Wait(ms) => { let to = d.now + ms; d.pass(to) }
+    }
+}
+const BEATS: [u64; 5] = [0, 20, 200, 900, 3000]
+priv fn any_drop(mut t: std.Tape, mut reach: verify.ReachTracker) -> verify.Check {
+    let d = desk([5u64, 60, 700, 2500][t.pick(4)], [5u64, 200, 2500][t.pick(3)], t.pick(5))
+    // Only what's inside can leave or be dropped.
+    let inside = false
+    for _ in 0u64..2 + t.pick(12) {
+        let x: Hand = match t.pick(6) { 0 | 1 => .Enter, 2 => if inside { .Leave } else { .Enter }, 3 => if inside { .Drop } else { .Enter }, 4 => if t.pick(3) == 0 { .Escape } else { .Wait(200) }, _ => .Wait(BEATS[t.pick(5)]) }
+        if x == .Enter { inside = true }
+        if x == .Leave || x == .Drop { inside = false }
+        d.turn(x)
+        d.turn(.Wait(BEATS[t.pick(5)]))
+    }
+    if inside { d.turn(.Leave) }
+    d.turn(.Wait(30_000))
+    d.rule("afterwards our button is up", !d.button && !d.carry.holds())
+    d.rule("afterwards nothing is being dragged", d.drag.is_none())
+    let before = d.dropped.len()
+    d.deaf = 0
+    d.turn(.Enter)
+    d.turn(.Wait(100))
+    d.turn(.Drop)
+    d.turn(.Wait(30_000))
+    d.rule("whatever came before, the next files arrive", d.late > 2000 || d.dropped.len() == before + 1)
+    for (rule, holds) in d.broken { let _ = reach.always(rule, holds) }
+    let _ = reach.sometimes("files are dropped", before > 0)
+    let _ = reach.sometimes("a drag is called off", d.called_off > 0)
+    .Pass
+}
+test "every order of dragging and dropping keeps the rules" (seed: u64) {
+    let proof = verify.simulate("dropping", .{ seed: seed + 1, trials: 2000, max_steps: 128 }) { mut t, mut reach => any_drop(mut t, mut reach) }
+    proof.assert_ok()
+}
+test "a file dropped before macOS began the drag still arrives" {
+    let d = desk(700, 5, 0)
+    for x in [Hand.Enter, .Wait(50), .Drop, .Wait(5000)] { d.turn(x) }
+    assert d.dropped == [1u32]
+}
+test "files that only pass over the window are never dropped" {
+    let d = desk(60, 5, 0)
+    for x in [Hand.Enter, .Wait(500), .Leave, .Wait(5000)] { d.turn(x) }
+    assert d.dropped.is_empty() && d.called_off == 1
+}

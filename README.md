@@ -79,10 +79,14 @@ full-screen Space. It can be shut, as long as it's awake and on the same network
 **Entire Screen** gets a Space of its own. Swipe, or press Control and an arrow key, to go back
 and forth.
 
-An app opens in an ordinary window here, with a thin red frame. Resize it, and the window there
-gets the same size. For as long as you use it, that window is on a display of its own that
+An app opens in an ordinary window here, without a frame or menu bar around it. Move it by its own title
+bar. Its red, yellow and green buttons mean the window here: red ends the remote control, and the app
+stays open there. Resize it, and the window there gets the same size. For as long as you use it, that window is on a display of its own that
 nobody sees on the other Mac, below a menu bar of its own. Then it goes back to where it was. A
 pop-up menu that reaches beyond the window's edge is cut off.
+
+Drag files or a picture onto the window, or onto the Entire Screen, and they land where you let go, as if
+you had dragged them on that Mac. Up to 200 MB at once, and no folders.
 
 The other Mac's screen sits on a soft red background, with its name at the top left and a
 × to disconnect at the top right. Between them are its Spaces. Point at them
@@ -121,6 +125,7 @@ autopair peek --window "T3 Code" --hidden   # look at one, without showing it he
 autopair screenshot                         # prints the path of a PNG
 autopair click 720 450                      # in pixels of that PNG
 autopair type "hello" && autopair key return
+autopair drop 400 300 shot.png              # files, let go of at that point
 autopair leave
 autopair diagnostics                        # what both Macs wrote down lately
 ```

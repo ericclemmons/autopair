@@ -42,3 +42,9 @@ one 23 "unplugged while it's shut, it stays awake" awake.blood 's/\[\.NeverSleep
 wait
 one 24 "a lent window stays behind its app's others" lend.blood 's/l\.out\.push\(\.Front\)/{}/' &
 wait
+one 25 "files are dropped before they are here" drop.blood 's/if c\.arrived \{/if true {/' &
+one 26 "files that leave again are forgotten in the drag" drop.blood 's/if !c\.wanted \|\| c\.held != c\.turn \{ return/if false { return/' &
+one 27 "macOS begins no drag, and the button stays down" drop.blood 's/(wanted = false \}\n            )if down \{/$1if false {/' &
+one 28 "the end of the last drag counts for this one" drop.blood 's/if turn == c\.held \{/if true {/' &
+one 29 "a drag that is called off ends as a drop" drop.blood 's/c\.down = how == \.CallOff/c.down = false/; s/return c\.end\(now, \.CallOff\)/let a = c.end(now, .CallOff); a.push(.LetGo); return a/' &
+wait
