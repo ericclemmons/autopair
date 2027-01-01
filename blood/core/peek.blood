@@ -34,7 +34,8 @@ pub const PEEK_LONGEST: u64 = 33_554_432
     Pointer { w: u32, h: u32, x: u32, y: u32, png: Vec<u8> }
     /// Where it is on the picture, in 65535ths.
     Mouse { how: MouseMove, button: u8, clicks: u8, x: u16, y: u16 }
-    Scroll { x: u16, y: u16, event: Vec<u8> }
+    /// What macOS says about it, number by number. Its event as a whole didn't survive the way to another Mac.
+    Scroll { x: u16, y: u16, flags: u64, numbers: Vec<i64> }
     Key { code: u16, down: bool, flags: u64 }
     /// The window isn't in front any more: let go of every key and button.
     LetGo
@@ -133,6 +134,11 @@ pub fn on_line(at: u64, whole: u32) -> Option<u16> {
     if at > most { .None } else { .Some(((at * 65535 + most / 2) / most).to_u16()) }
 }
 
+/// How far, in lines, fractions and points; whether by trackpad; and where in the gesture it is, with its momentum.
+pub const SCROLL_FIELDS: [u32; 11] = [88, 11, 12, 93, 94, 96, 97, 99, 100, 123, 137]
+/// They cross with this added, so that none is below zero.
+const SCROLL_MOST: i64 = 1000000000000
+
 pub fn Peeked.frame(p: Peeked) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_u32_be(0)
@@ -146,7 +152,7 @@ pub fn Peeked.frame(p: Peeked) -> Vec<u8> {
             out.push_byte(3); out.push_byte(match how { .Move => 0, .Down => 1, .Up => 2 }); out.push_byte(button); out.push_byte(clicks)
             out.push_u16_be(x); out.push_u16_be(y)
         }
-        .Scroll { x, y, event } => { out.push_byte(4); out.push_u16_be(x); out.push_u16_be(y); out.push_bytes(event) }
+        .Scroll { x, y, flags, numbers } => { out.push_byte(23); out.push_u16_be(x); out.push_u16_be(y); out.push_u64_be(flags); for n in numbers { out.push_u64_be((std.num.clamp(n, -SCROLL_MOST, SCROLL_MOST) + SCROLL_MOST).to_u64()) } }
         .Key { code, down, flags } => { out.push_byte(5); out.push_u16_be(code); out.push_byte(if down { 1 } else { 0 }); out.push_u64_be(flags) }
         .LetGo => out.push_byte(6)
         .StartOver => out.push_byte(7)
@@ -196,7 +202,6 @@ pub fn Peeked.read(b: [u8]) -> Option<Peeked> {
             if r.len() != 7 || r[0] > 2 || r[1] > 31 { return .None }
             .Some(.Mouse { how: match r[0] { 0 => .Move, 1 => .Down, _ => .Up }, button: r[1], clicks: r[2], x: number(r[3..5]).to_u16(), y: number(r[5..7]).to_u16() })
         }
-        4 => if r.len() < 4 { .None } else { .Some(.Scroll { x: number(r[0..2]).to_u16(), y: number(r[2..4]).to_u16(), event: r[4..].to_vec() }) }
         5 => if r.len() != 11 { .None } else { .Some(.Key { code: number(r[0..2]).to_u16(), down: r[2] != 0, flags: number(r[3..11]) }) }
         6 => .Some(.LetGo)
         7 => .Some(.StartOver)
@@ -232,6 +237,17 @@ pub fn Peeked.read(b: [u8]) -> Option<Peeked> {
         20 => .Some(.DragOut)
         21 => if r.len() < 2 { .None } else { .Some(.Piece { file: number(r[0..2]).to_u16(), bytes: r[2..].to_vec() }) }
         22 => .Some(.Dropped)
+        // 4 was a scroll too, until 2.0.12.
+        23 => {
+            if r.len() != 12 + SCROLL_FIELDS.len() * 8 { return .None }
+            let numbers: Vec<i64> = []
+            for i in 0u64..SCROLL_FIELDS.len() {
+                let n = number(r[12 + i * 8..20 + i * 8])
+                if n > SCROLL_MOST.to_u64() * 2 { return .None }
+                numbers.push(n.to_i64() - SCROLL_MOST)
+            }
+            .Some(.Scroll { x: number(r[0..2]).to_u16(), y: number(r[2..4]).to_u16(), flags: number(r[4..12]), numbers })
+        }
         _ => .None
     }
 }

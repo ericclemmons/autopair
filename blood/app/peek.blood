@@ -857,9 +857,6 @@ priv fn put_copied(words: str) -> i64 needs { Os } {
     Media.copies(p)
 }
 
-/// How far, in lines, fractions and points; whether by trackpad; and where in the gesture it is, with its momentum.
-const SCROLL_FIELDS: [u32; 11] = [88, 11, 12, 93, 94, 96, 97, 99, 100, 123, 137]
-
 /// What the guest does, done here.
 priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
     match p {
@@ -872,7 +869,7 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
     if !(with<bool>(h) { mut a => a.peek.hands }) {
         // The pretend window has a title bar too.
         if p is .Mouse { how: .Down, y, .. } && y < 3000 { let at = with<Option<(u32, Obj)>>(h) { mut a => for x in a.peek.host { if x.window != 0 { return .Some((x.id, x.line ?? return .None)) } }; .None }; if at is .Some((i, l)) { say_on(h, i, l, .Moving, false) } }
-        match p { .Picture { .. } => (), .Mouse { how: .Move, .. } => (), .Copied { text } => log(h, "peek: they copied $text"), .Key { code, down, flags } => log(h, "peek: key $code ${if down { "down" } else { "up" }} $flags"), .StartOver => start_over(h), .ShowSpaces => draw_spaces(h), .Type { text } => log(h, "peek: they typed $text"), .Snap => snap(h, id), .Fit { size } => { log(h, "peek: the window is ${size.text()} now"); drop_encoder(h); start_over(h); start_encoder(h, id, size) }, .GoTo { space } => log(h, "peek: they go to Space $space"), _ => log(h, "peek: they did something") }
+        match p { .Picture { .. } => (), .Mouse { how: .Move, .. } => (), .Copied { text } => log(h, "peek: they copied $text"), .Key { code, down, flags } => log(h, "peek: key $code ${if down { "down" } else { "up" }} $flags"), .StartOver => start_over(h), .ShowSpaces => draw_spaces(h), .Type { text } => log(h, "peek: they typed $text"), .Snap => snap(h, id), .Fit { size } => { log(h, "peek: the window is ${size.text()} now"); drop_encoder(h); start_over(h); start_encoder(h, id, size) }, .GoTo { space } => log(h, "peek: they go to Space $space"), .Scroll { flags, numbers, .. } => if same_scroll(h, flags, numbers) is .Some(s) { log(h, "peek: they scroll by ${Media.event_number(s, 11)}, trackpad ${Media.event_number(s, 88)}"); Media.drop_ref(s) }, _ => log(h, "peek: they did something") }
         return
     }
     match p {
@@ -912,26 +909,29 @@ priv fn obey(h: u64, id: u32, p: autopair.Peeked) needs { Os } {
             click(how, if how == .Move { held } else { .Some(button) }, clicks, at, held_modifiers(h))
             gripped(h, how, button, at)
         }
-        .Scroll { x, y, event } => {
+        .Scroll { x, y, flags, numbers } => {
             with<()>(h) { mut a => a.peek.scrolls.0 += 1 }
-            let d = Media.bytes_object(Kit.ns_data_class(), event, event.len())
-            let .Some(e) = Media.event_from(0, d) else { return }
-            // Nothing but a scroll comes in this way. A new one: the old one names a window of the other Mac, and apps drop it for that.
-            if Media.event_type(e) == 22 && Media.scroll_event(0, 0, 2, 0, 0, 0) is .Some(s) {
-                for f in SCROLL_FIELDS { Media.set_event_number(s, f, Media.event_number(e, f)) }
-                Media.set_event_flags(s, Media.event_flags_of(e))
-                Media.set_event_place(s, place(h, x, y))
-                Media.post(0, s)
-                with<()>(h) { mut a => a.peek.scrolls.2 += 1 }
-                let at = Media.place_of(s)
-                note_scroll(h, "done", s, at.x.to_i64(), at.y.to_i64())
-                Media.drop_ref(s)
-            }
-            Media.drop_ref(e)
+            let .Some(s) = same_scroll(h, flags, numbers) else { return }
+            Media.set_event_place(s, place(h, x, y))
+            Media.post(0, s)
+            with<()>(h) { mut a => a.peek.scrolls.2 += 1 }
+            let at = Media.place_of(s)
+            note_scroll(h, "done", s, at.x.to_i64(), at.y.to_i64())
+            Media.drop_ref(s)
         }
         _ => ()
     }
 }
+
+/// A new one, as the old one names a window of the other Mac.
+priv fn same_scroll(h: u64, flags: u64, numbers: [i64]) -> Option<Obj> needs { Os } {
+    let .Some(s) = Media.scroll_event(0, 0, 2, 0, 0, 0) else { log(h, "peek: macOS made no scroll"); return .None }
+    for i in 0u64..numbers.len() { Media.set_event_number(s, autopair.SCROLL_FIELDS[i], numbers[i]) }
+    Media.set_event_flags(s, flags)
+    .Some(s)
+}
+/// What there is to say about one, for `same_scroll`.
+pub fn scroll_numbers(e: Obj) -> Vec<i64> needs { Os } { [Media.event_number(e, f) for f in autopair.SCROLL_FIELDS] }
 
 /// The first few, in full.
 priv fn note_scroll(h: u64, what: str, e: Obj, x: i64, y: i64) needs { Os } {
@@ -1295,7 +1295,7 @@ priv fn show_peeked(h: u64, id: u32, line: Obj, p: autopair.Peeked) needs { Os }
         .Snapped { png } => { let _ = if png.is_empty() { answer_callers(h, .Picture, false, "There is no picture yet.") } else { answer_bytes(h, .Picture, png) } }
         .Copied { text } => if peeks_for_real(h) && !(with<bool>(h) { mut a => for v in a.peek.view { return v.hidden }; false }) { let n = put_copied(text); with<()>(h) { mut a => for v in mut a.peek.view { v.copies = n } } }
         .Spaces { current, pictures } => show_spaces(h, current.to_u64(), pictures)
-        .Lights { all } => { with<()>(h) { mut a => for v in mut a.peek.view { v.lights = all.clone() } }; show_lights(h) }
+        .Lights { all } => { with<()>(h) { mut a => for v in mut a.peek.view { v.lights = all.clone() } } }
         .Moving => { with<()>(h) { mut a => for v in mut a.peek.view { if v.held && v.windowed { v.moving = true } } }; go_along(h) }
         _ => ()
     }
@@ -1333,17 +1333,10 @@ priv fn seen_one(h: u64, id: u32, line: Obj, size: autopair.Size) needs { Os } {
     let .Some((name, plain)) = first else { return }
     log(h, "peek: looking at $name, ${size.text()}")
     for w in (with<Vec<Obj>>(h) { mut a => for v in mut a.peek.view { return std.mem.take(mut v.waits) }; [] }) { Media.take_away(w); Kit.drop(w) }
-    show_lights(h)
     if !plain { say_on(h, id, line, .ShowSpaces, false) }
     let _ = answer_callers(h, .Looking, true, "Looking at $name, ${size.text()}")
 }
 
-/// The window on the picture has its own three buttons. Ours are only there as long as we don't know where.
-priv fn show_lights(h: u64) needs { Os } {
-    let state = with<Option<(Obj, bool)>>(h) { mut a => for v in a.peek.view { if v.windowed { return .Some((v.window ?? return .None, v.shown > 0 && !v.lights.is_empty())) } }; .None }
-    let .Some((w, theirs)) = state else { return }
-    for n in 0u64..3 { if Media.light(w, n) is .Some(b) { Media.set_hidden(b, theirs) } }
-}
 /// Our window follows the pointer, from where it was grabbed.
 priv fn go_along(h: u64) needs { Os } {
     let state = with<Option<(Obj, objc.CgPoint, objc.CgPoint)>>(h) { mut a => for v in a.peek.view { if v.moving { return .Some((v.window ?? return .None, v.grabbed.0, v.grabbed.1)) } }; .None }
@@ -1375,12 +1368,11 @@ priv fn open_window(h: u64, id: u32) needs { Os } {
     let (name, me, real, windowed) = with<(str, Obj, bool, bool)>(h) { mut a => for v in a.peek.view { return (if v.title.is_empty() { v.name.clone() } else { "${v.title} — on ${v.name}" }, a.delegate, a.peek.real, v.windowed) }; ("", a.delegate, a.peek.real, false) }
     let (ww, wh): (f64, f64) = if windowed { window_size() } else { (1280.0f64, 720.0f64) }
     // Titled, closable, can be made smaller and bigger.
-    let w = Media.init_window(Kit.alloc(Media.window_class()), rect(0.0, 0.0, ww, wh), if windowed { 32783 } else { 15 }, 2, false)
+    let w = Media.init_window(Kit.alloc(Media.window_class()), rect(0.0, 0.0, ww, wh), 15, 2, false)
     Media.set_released(w, false)
-    // Only a whole screen gets a full screen here. macOS would move a window by its title bar, where their app may have tabs:
-    // `go_along` moves it, when theirs would have moved.
+    // Only a whole screen gets a full screen here.
     Media.set_behavior(w, if windowed { 512 } else { 128 })
-    if windowed { Media.set_clear_title(w, true); Media.set_title_hidden(w, 1); Media.set_movable(w, false); Media.set_smallest(w, objc.CgSize { width: 660.0, height: 420.0 }) }
+    if windowed { Media.set_smallest(w, objc.CgSize { width: 660.0, height: 420.0 }) }
     Media.set_mouse_moved(w, true)
     Media.set_background(w, color(if windowed { 0x1E1E1E } else { 0xA51C3F }, 1.0))
     let kinds = Kit.array(Kit.array_class())
@@ -1440,7 +1432,7 @@ const ASIDE: f64 = 220.0
 const DWELL: u64 = 160
 /// Where the picture goes in a window or screen of this size.
 priv fn inside(w: f64, h: f64, windowed: bool) -> (f64, f64) { let (edge, bar) = edges(windowed); (w - edge * 2.0, h - edge - bar) }
-/// Somebody's window looks like any other window here, so it has no frame.
+/// Somebody's window has a title bar like any other here, which says whose it is, and no frame.
 priv fn edges(windowed: bool) -> (f64, f64) { if windowed { (0.0, 0.0) } else { (EDGE, BAR) } }
 priv fn color(rgb: u32, alpha: f64) -> Obj needs { Os } {
     Kit.rgb(Kit.color_class(), (rgb >> 16).to_f64() / 255.0, ((rgb >> 8) & 255).to_f64() / 255.0, (rgb & 255).to_f64() / 255.0, alpha)
@@ -1639,14 +1631,11 @@ priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
     }
     let .Some((x, y)) = autopair.near_picture(left, top, wide, tall, size) else { return false }
     if how != .Move { with<()>(h) { mut a => for v in mut a.peek.view { v.held = how == .Down } } }
-    if pointer is .Some(c) { Media.set_cursor(c) }
+    Media.set_cursor(pointer ?? Media.arrow(Media.cursor_class()))
     if how == .Down || kind == 22 { send_modifiers(h, id, line, Media.event_flags(e)) }
     if kind == 22 {
         let .Some(raw) = Media.event_raw(e) else { return true }
-        let .Some(d) = Media.event_bytes(0, raw) else { return true }
-        let event = bytes_of(d)
-        Kit.drop(d)
-        say_on(h, id, line, .Scroll { x, y, event }, false)
+        say_on(h, id, line, .Scroll { x, y, flags: Media.event_flags_of(raw), numbers: scroll_numbers(raw) }, false)
         with<()>(h) { mut a => a.peek.scrolls.2 += 1 }
         note_scroll(h, "sent", raw, x.to_i64(), y.to_i64())
         return true
@@ -1654,7 +1643,8 @@ priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
     let button: u8 = if kind == 1 || kind == 2 || kind == 5 || kind == 6 { 0 } else if kind == 3 || kind == 4 || kind == 7 { 1 } else { std.num.clamp(Media.event_button(e), 0, 31).to_u8() }
     let clicks: u8 = if how == .Move { 0 } else { std.num.clamp(Media.event_clicks(e), 0, 9).to_u8() }
     say_on(h, id, line, .Mouse { how, button, clicks, x, y }, false)
-    true
+    // macOS has to see it leave the window's edge, or the arrows for resizing stay.
+    kind != 5
 }
 /// Moving, sizing and closing somebody's window means ours. `None`: it's for them.
 priv fn for_our_window(h: u64, w: Obj, e: Obj, kind: u64, held: bool, x: f64, y: f64, b: objc.CgRect) -> Option<bool> needs { Os } {
@@ -1671,6 +1661,8 @@ priv fn for_our_window(h: u64, w: Obj, e: Obj, kind: u64, held: bool, x: f64, y:
         if kind == 2 { with<()>(h) { mut a => for v in mut a.peek.view { v.ours = false } } }
         return .Some(false)
     }
+    // Our title bar.
+    if y < 0.0 { return .Some(false) }
     let scale = std.num.max(b.size.width, 1.0) / std.num.max(size.w, 1).to_f64()
     let light = autopair.light_at(lights, x / scale, y / scale)
     if pressed is .Some(n) && (kind == 2 || kind == 6) {
@@ -1684,11 +1676,10 @@ priv fn for_our_window(h: u64, w: Obj, e: Obj, kind: u64, held: bool, x: f64, y:
         if kind == 5 { Media.set_cursor(Media.arrow(Media.cursor_class())) }
         return .Some(true)
     }
-    // Our own buttons, as long as theirs are unknown; and the edges, to change the size.
-    let button = lights.is_empty() && x < 84.0 && y < 32.0
-    let edge = kind != 22 && (x < 4.0 || y < 4.0 || x > b.size.width - 4.0 || y > b.size.height - 4.0)
-    if kind == 1 { with<()>(h) { mut a => for v in mut a.peek.view { v.ours = button || edge } } }
-    if button || edge { return .Some(false) }
+    // The edges, to change the size. Above is our own title bar.
+    let edge = kind != 22 && (x < 4.0 || x > b.size.width - 4.0 || y > b.size.height - 4.0)
+    if kind == 1 { with<()>(h) { mut a => for v in mut a.peek.view { v.ours = edge } } }
+    if edge { return .Some(false) }
     if kind == 1 {
         let now_ = (Media.mouse(Media.event_class()), Media.frame(w).origin)
         with<()>(h) { mut a => for v in mut a.peek.view { v.grabbed = now_ } }

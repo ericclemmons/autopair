@@ -79,11 +79,12 @@ full-screen Space. It can be shut, as long as it's awake and on the same network
 **Entire Screen** gets a Space of its own. Swipe, or press Control and an arrow key, to go back
 and forth.
 
-An app opens in an ordinary window here, without a frame or menu bar around it. Move it by its own title
-bar. Its red, yellow and green buttons mean the window here: red ends the remote control, and the app
-stays open there. Resize it, and the window there gets the same size. For as long as you use it, that window is on a display of its own that
-nobody sees on the other Mac, below a menu bar of its own. Then it goes back to where it was. A
-pop-up menu that reaches beyond the window's edge is cut off.
+An app opens in an ordinary window here. Its title bar says which Mac the app is on. Move it by that or by
+the app's own title bar. The red, yellow and green buttons mean the window here, the app's own ones too: red
+ends the remote control, and the app stays open there. Resize it, and the window there gets the same size.
+For as long as you use it, that window is on a display of its own that nobody sees on the other Mac, below a
+menu bar you don't see either. Then it goes back to where it was. A pop-up menu that reaches beyond the
+window's edge is cut off.
 
 Drag files or a picture onto the window, or onto the Entire Screen, and they land where you let go, as if
 you had dragged them on that Mac. Up to 200 MB at once, and no folders.

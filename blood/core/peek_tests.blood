@@ -6,7 +6,7 @@ test "everything said while peeking arrives as it was" {
         .Picture { size: Size { w: 640, h: 400 }, setup: [], sample: [] }
         .Pointer { w: 16, h: 24, x: 4, y: 5, png: [9u8] }
         .Mouse { how: .Down, button: 1, clicks: 2, x: 65535, y: 7 }
-        .Scroll { x: 1, y: 2, event: [8u8, 8] }
+        .Scroll { x: 1, y: 2, flags: 0x100000, numbers: [1i64, -2, 0, -131072, 0, -14, 0, 2, 0, 0, 1] }
         .Key { code: 124, down: true, flags: 0xA40101 }
         .LetGo, .StartOver
         .Copied { text: "Grüße" }
@@ -23,7 +23,7 @@ test "everything said while peeking arrives as it was" {
     }
 }
 test "nonsense is not a message" {
-    let bad: Vec<Vec<u8>> = [[], [0u8], [99u8], [1u8, 0, 0], [1u8, 0, 0, 1, 0, 0, 0, 1, 0, 255, 255, 255, 255], [3u8, 9, 0, 0, 0, 0, 0, 0], [5u8, 1], [8u8, 255], [9u8], [9u8, 0, 0, 0], [9u8, 0, 0, 0, 0, 5, 1], [11u8], [12u8, 0, 0, 0, 1, 0, 0, 0, 1], [13u8, 255], [14u8, 1], [16u8, 255]]
+    let bad: Vec<Vec<u8>> = [[], [0u8], [99u8], [1u8, 0, 0], [1u8, 0, 0, 1, 0, 0, 0, 1, 0, 255, 255, 255, 255], [3u8, 9, 0, 0, 0, 0, 0, 0], [5u8, 1], [8u8, 255], [9u8], [9u8, 0, 0, 0], [9u8, 0, 0, 0, 0, 5, 1], [11u8], [12u8, 0, 0, 0, 1, 0, 0, 0, 1], [13u8, 255], [14u8, 1], [16u8, 255], [4u8, 0, 0, 0, 0, 7], [23u8, 0, 0, 0, 0, 7]]
     for b in bad { assert Peeked.read(b).is_none() }
     assert peek_length([0u8, 0, 0, 0]).is_none()
     assert peek_length([255u8, 0, 0, 0]).is_none()

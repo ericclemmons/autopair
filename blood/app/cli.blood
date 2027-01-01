@@ -326,10 +326,7 @@ priv fn obey_words(h: u64, fd: i32, typed: Vec<str>) -> Result<Option<str>, str>
             let lines = std.text.parse_i64(if words.len() > 3 { words[3] } else { "" }) ?? return .Err("How many lines? Down, or up if it's negative")
             let e = Media.scroll_event(0, 1, 2, (0 - std.num.clamp(lines, -1000, 1000)).to_i32(), 0, 0) ?? return .Err("macOS made no scroll")
             defer Media.drop_ref(e)
-            let d = Media.event_bytes(0, e) ?? return .Err("macOS made no scroll")
-            let event = bytes_of(d)
-            Kit.drop(d)
-            drive(h, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x, y }, autopair.Peeked.Scroll { x, y, event }])
+            drive(h, [autopair.Peeked.Mouse { how: .Move, button: 0, clicks: 0, x, y }, autopair.Peeked.Scroll { x, y, flags: 0, numbers: scroll_numbers(e) }])
         }
     }
     .Ok(.Some(""))
