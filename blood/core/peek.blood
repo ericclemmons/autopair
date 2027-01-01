@@ -100,14 +100,18 @@ pub fn pick_shared(all: Vec<Shared>, words: str) -> Result<Shared, str> {
 }
 pub fn shared_list(all: Vec<Shared>) -> str { std.text.join(["${w.id}\t${w.app}\t${w.title}" for w in all], "\n") }
 
-/// What a guest asks for: `1400x900` is a screen, `window:7:1400x900` the window with that number.
-pub fn peek_wish(s: str) -> Option<(Size, u32)> {
+/// What a guest asks for: `1400x900` is a screen, `window:7:1400x900` the window with that number,
+/// and `full:7:1400x900` a screen that this window fills.
+@derive(Copy, Eq, Show) pub struct Wanted { pub size: Size, pub window: u32, pub fill: u32 }
+pub fn peek_wish(s: str) -> Option<Wanted> {
     let parts = std.text.split(s, ":")
-    if parts.len() == 1 { return .Some((Size.read(s) ?? return .None, 0)) }
-    if parts.len() != 3 || parts[0] != "window" { return .None }
+    if parts.len() == 1 { return .Some(Wanted { size: Size.read(s) ?? return .None, window: 0, fill: 0 }) }
+    if parts.len() != 3 || (parts[0] != "window" && parts[0] != "full") { return .None }
     let window = std.text.parse_u64(parts[1]) ?? return .None
     if window == 0 || window > 0xFFFFFFFF { return .None }
-    .Some((Size.read(parts[2]) ?? return .None, window.to_u32()))
+    let n = window.to_u32()
+    let size = Size.read(parts[2]) ?? return .None
+    .Some(if parts[0] == "full" { Wanted { size, window: 0, fill: n } } else { Wanted { size, window: n, fill: 0 } })
 }
 
 /// A key and what's held with it, from words like `cmd+shift+t`, as an American keyboard has them.

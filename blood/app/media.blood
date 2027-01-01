@@ -235,7 +235,6 @@ pub extern service Media {
     @objc("addSublayer:") fn add_layer(l: Obj, more: Obj)
     @objc("setAutoresizingMask:") fn set_layer_resizing(l: Obj, m: u32)
     @objc("makeKeyAndOrderFront:") fn to_front(w: Obj, s: Option<Obj>)
-    @objc("styleMask") fn style(w: Obj) -> u64
     @objc("toggleFullScreen:") fn toggle_full(w: Obj, s: Option<Obj>)
     @objc("close") fn close(w: Obj)
     @objc("center") fn center(w: Obj)
