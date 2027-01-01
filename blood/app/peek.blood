@@ -149,8 +149,8 @@ priv fn keyed_tcp(h: u64, key: [u8]) -> Obj needs { Os } {
     p
 }
 
-priv fn peeks_for_real(h: u64) -> bool needs { Os } { with<bool>(h) { mut a => a.peek.real } }
-priv fn bytes_of(d: Obj) -> Vec<u8> needs { Os } {
+pub fn peeks_for_real(h: u64) -> bool needs { Os } { with<bool>(h) { mut a => a.peek.real } }
+pub fn bytes_of(d: Obj) -> Vec<u8> needs { Os } {
     let n = Kit.data_len(d)
     let out: Vec<u8> = [0u8 for _ in 0u64..n]
     Kit.data_bytes(d, mut out, n)
@@ -398,7 +398,7 @@ priv fn windows_here(h: u64) -> Vec<autopair.Shared> needs { Os } {
     out
 }
 priv fn number_in(d: Obj, key: str) -> u64 needs { Os } { if Kit.get(d, ns(key)) is .Some(n) { Kit.u64_value(n) } else { 0 } }
-priv fn owner_of(window: u32) -> i32 needs { Os } {
+pub fn owner_of(window: u32) -> i32 needs { Os } {
     let .Some(all) = Media.windows_info(16, 0) else { return 0 }
     defer Kit.drop(all)
     for i in 0u64..Kit.count(all) {

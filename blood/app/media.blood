@@ -287,6 +287,10 @@ pub extern service Media {
     // The pointer
     @objc_class("NSCursor") fn cursor_class() -> objc.ObjcClass
     @objc("currentSystemCursor") fn cursor_now(c: objc.ObjcClass) -> Option<Obj>
+    @objc("icon") fn icon_of_running(a: Obj) -> Option<Obj>
+    @objc("applicationIconImage") fn icon_of_app(a: Obj) -> Option<Obj>
+    @objc("executablePath") fn program(b: Obj) -> Option<Obj>
+    @objc("removeItemAtPath:error:") fn remove_item(f: Obj, path: Obj, error: u64) -> bool
     @objc("image") fn cursor_image(c: Obj) -> Obj
     @objc("hotSpot") fn cursor_spot(c: Obj) -> objc.CgPoint
     @objc("TIFFRepresentation") fn tiff(i: Obj) -> Option<Obj>

@@ -6,7 +6,7 @@ pub const CODE_LASTS: i64 = 300
 pub const CODE_TRIES: u32 = 5
 pub const MESSAGE_LASTS: i64 = 60
 pub const NONCES_LAST: i64 = 120
-pub const LONGEST: u64 = 65536
+pub const LONGEST: u64 = 262144
 
 @derive(Eq, Show, std.Json) pub struct Computer { pub id: str, pub name: str }
 @derive(Eq, std.Json) pub struct Trusted { pub id: str, pub name: str, pub secret: Vec<u8> }
@@ -50,7 +50,7 @@ priv fn Trust.keep(mut t: Trust, move c: Trusted) {
 }
 
 pub fn b64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
-priv fn unb64(s: str) -> Option<Vec<u8>> { try { .Some(std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard)?) } catch { std.Malformed { .. } => .None } }
+pub fn unb64(s: str) -> Option<Vec<u8>> { try { .Some(std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard)?) } catch { std.Malformed { .. } => .None } }
 
 // ── Signed messages ─────────────────────────────────────────────────────────
 

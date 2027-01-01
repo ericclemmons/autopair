@@ -42,6 +42,7 @@ pub fn main() {
         save(h)
         start_net(h)
         open_socket(h)
+        watch_apps(h)
         tell(h, .Started)
         Kit.run(app)
     }
@@ -118,7 +119,7 @@ priv fn App.new(root: str, profile: str, title: str, real: bool, quiet: bool, sc
         hardware: s.hardware.clone(), saved: s.devices.clone()
         pretend: Pretend { display: false, dock: false, power: .Some(true), shut: false, never_sleeps: false, paired: s.pretend_paired.clone(), deeds: [] }
         displays: external_displays(), attached: attached_hardware(), looks_until: 0
-        net: Net.new(), peek: Peek { real: real || screen, hands: real || hands, ..Peek.new(s.peek ?? false) }, seats: [Peek.new(false)], seat: 0, handles: [], opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0, crashed: false, callers: []
+        launchers: s.launchers ?? true, launching: [], net: Net.new(), peek: Peek { real: real || screen, hands: real || hands, ..Peek.new(s.peek ?? false) }, seats: [Peek.new(false)], seat: 0, handles: [], opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0, crashed: false, callers: []
     }
     if !real { a.set_desk() }
     a

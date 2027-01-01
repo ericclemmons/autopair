@@ -88,6 +88,11 @@ long as you use it, that window is on a display of its own that nobody sees on t
 to where it was. A pop-up menu that reaches beyond the window's edge is cut off. Open the app on the Mac it's on,
 with a click on its icon in the Dock or with ⌘Tab, and it's back there at once: that ends the remote control.
 
+The other Mac's open apps are also among this Mac's own, so Raycast and Spotlight find them: type the app's name and
+open "T3 Code on *your other Mac*". "*Your other Mac* Screen" opens the Entire Screen. AutoPair keeps them in
+`~/Applications/AutoPair`, and they come and go within about 15 seconds as you open and quit apps there. Turn them off with
+**Settings → Show Its Open Apps in Raycast and Spotlight**.
+
 Drag files or a picture onto the window, or onto the Entire Screen, and they land where you let go, as if
 you had dragged them on that Mac. Up to 200 MB at once, and no folders.
 

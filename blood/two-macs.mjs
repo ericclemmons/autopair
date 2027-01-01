@@ -1,8 +1,8 @@
 // Pairs of copies of the real app on this Mac, each with its own pretend display and radio, talking over real Bonjour and TCP.
 // No Bluetooth is touched, and Eric's settings aren't either: everything is in a temporary folder.
 // This runs the bare binary, which may use the network as the terminal may; the .app has to be allowed by hand first.
-import { execFile, spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { execFile, execFileSync, spawn } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -282,6 +282,35 @@ async function several({ a, b, until, stays }) {
   await until("B ends them all", () => open() === 0 && guests() === 0)
 }
 
+/** A small app on A for each app that's open on B. */
+async function launchers({ a, b, until, stays }) {
+  const folder = join(a.dir, "Launchers"), there = () => { try { return readdirSync(folder).filter((f) => f.endsWith(".app")).sort() } catch { return [] } }
+  const open = () => a.log.split("peek: opened a window").length - a.log.split("stopped looking at").length
+  const launch = (name) => new Promise((r) => execFile(join(folder, name, "Contents/MacOS/open"), (e) => r(!e)))
+  await b.tell("peeking:on")
+  await until("A has one for B's app and one for its screen", () => there().length === 2, 25)
+  const [app, screen] = [there().find((f) => f.startsWith("Pretend App on B")), there().find((f) => f.endsWith(" Screen.app"))]
+  if (!app || !screen) throw new Error(`other names: ${there()}`)
+  for (const f of [app, screen]) {
+    execFileSync("plutil", ["-lint", join(folder, f, "Contents/Info.plist")])
+    execFileSync("iconutil", ["-c", "iconset", "-o", join(a.dir, "icon.iconset"), join(folder, f, "Contents/Resources/icon.icns")])
+  }
+  if (!await launch(app)) throw new Error("the launcher says it failed")
+  await until("it opens the app's window", () => open() === 1 && b.log.includes("they want window 7"))
+  await launch(app)
+  await stays("once, however often it's opened", () => open() === 1, 2)
+  await launch(screen)
+  await until("the other one opens the screen", () => open() === 1 && /peek: looking at B.*[^]*stopped looking at B[^]*peek: looking at B/.test(a.log))
+  await a.tell("peek-leave")
+  mkdirSync(join(folder, "Mine.app"))
+  await a.tell("launchers:off")
+  await until("turned off, they're gone, and only they", () => there().join() === "Mine.app")
+  await a.tell("launchers:on")
+  await until("and on again", () => there().length === 3, 25)
+  await b.tell("peeking:off")
+  await until("they go when B allows it no more", () => there().join() === "Mine.app", 25)
+}
+
 /** Its charger and its lid. */
 async function lid({ a, until, stays }) {
   const last = () => a.log.match(/awake: .*/g)?.at(-1)
@@ -294,6 +323,6 @@ async function lid({ a, until, stays }) {
   await until("and back on its charger it stays awake again", () => /stays awake when it's shut/.test(last()))
 }
 
-const all = { several, lid, peeking, commands, pairing, docking, moving, refusing, sleeping, alone }
+const all = { launchers, several, lid, peeking, commands, pairing, docking, moving, refusing, sleeping, alone }
 const picked = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(all)
 await Promise.all(picked.map((name) => play(name, all[name])))
