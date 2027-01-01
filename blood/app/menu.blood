@@ -30,6 +30,7 @@ pub extern service Calls {
     fn window_number(element: Obj) -> u32 = "ap_window_id"
     fn window_element(pid: i32, window: u32) -> u64 = "ap_window_element"
     fn on_a_screen(window: u32) -> i32 = "ap_on_a_screen"
+    @c_symbol("ap_full_looks") fn full_looks() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, i64) -> u64>
     @c_symbol("ap_leave") fn leave() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_window_front") fn window_front() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_window_behind") fn window_behind() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
@@ -67,6 +68,7 @@ pub fn make_classes() needs { Os } {
         && Kit.method(c, sel(c"windowWillClose:"), Calls.window_closed(), one)
         && Kit.method(c, sel(c"windowDidResize:"), Calls.window_sized(), one)
         && Kit.method(c, sel(c"leave:"), Calls.leave(), one)
+        && Media.method_allows(c, sel(c"window:willUseFullScreenPresentationOptions:"), Calls.full_looks(), c"Q@:@Q")
         && Kit.method(c, sel(c"windowDidResignKey:"), Calls.window_behind(), one)
         && Kit.method(c, sel(c"windowDidBecomeKey:"), Calls.window_front(), one)
         && Media.method_u(c, sel(c"draggingEntered:"), Calls.drag_in(), c"Q@:@")

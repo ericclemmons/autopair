@@ -72,6 +72,15 @@ pub const PEEK_LONGEST: u64 = 33_554_432
 }
 /// Whether the menu bar is free there. Without menus, they aren't known yet.
 pub fn free_bar(menus: (i64, i64), x: f64, y: f64) -> bool { menus.0 > 0 && x > menus.0.to_f64() && y >= 0.0 && y < menus.1.to_f64() }
+/// Where Disconnect goes, at the right end of their menu bar, counted from the top left. Without room for its words, only the cross is left.
+@derive(Copy, Eq, Show) pub struct WayOut { pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub words: bool }
+pub fn way_out(menus: (i64, i64), scale: f64, width: f64) -> WayOut {
+    let bar = if menus.1 > 0 { menus.1.to_f64() * scale } else { 30.0 }
+    let words = width - 8.0 - 98.0 > menus.0.to_f64() * scale + 12.0
+    let w = if words { 98.0 } else { 20.0 }
+    WayOut { x: width - 8.0 - w, y: std.num.max((bar - 20.0) / 2.0, 0.0), w, h: 20.0, words }
+}
+pub fn WayOut.has(o: WayOut, x: f64, y: f64) -> bool { x >= o.x - 2.0 && x <= o.x + o.w + 2.0 && y >= o.y - 2.0 && y <= o.y + o.h + 2.0 }
 /// Which of the three buttons is there, with a little room around them, as they are easy to miss.
 pub fn light_at(all: [Spot], x: f64, y: f64) -> Option<u64> {
     all.find_index({ s => x >= s.x.to_f64() - 3.0 && y >= s.y.to_f64() - 3.0 && x <= (s.x + s.w).to_f64() + 3.0 && y <= (s.y + s.h).to_f64() + 3.0 })
@@ -264,6 +273,7 @@ pub fn Peeked.read(b: [u8]) -> Option<Peeked> {
 
 // ── Keys ────────────────────────────────────────────────────────────────────
 
+const SHIFT: u64 = 0x20000
 const CONTROL: u64 = 0x40000
 const OPTION: u64 = 0x80000
 const COMMAND: u64 = 0x100000
@@ -275,6 +285,11 @@ const OPTION_SIDES: u64 = 0x60
 pub fn peek_flags(code: u16, flags: u64) -> u64 {
     if code < 123 || code > 126 || flags & (CONTROL | OPTION | COMMAND) != CONTROL | OPTION { return flags }
     flags & ~(OPTION | OPTION_SIDES)
+}
+/// Full screen, as everywhere on a Mac: Control-Command-F, or Globe-F.
+pub fn wants_full(code: u16, flags: u64) -> bool {
+    let held = flags & (SHIFT | CONTROL | OPTION | COMMAND)
+    code == 3 && (held == CONTROL | COMMAND || (held == 0 && flags & 0x800000 != 0))
 }
 /// Shift, Control and so on, which macOS tells apart from other keys.
 pub fn is_modifier(code: u16) -> bool { code >= 54 && code <= 63 }
