@@ -232,6 +232,7 @@ async function commands({ a, b, until }) {
   await says("a key", ["key", "cmd+t"], () => true)
   await says("a drag", ["drag", "10", "10", "300", "300"], () => true)
   await says("a scroll", ["scroll", "300", "300", "-5"], () => true)
+  await until("B can read the scroll", () => b.log.includes("they scroll by 5, trackpad 0"))
   const [one, two] = ["Grüße 1.txt", "big.bin"].map((n) => join(a.dir, n))
   writeFileSync(one, "hello")
   writeFileSync(two, Buffer.alloc(3_000_000, 7))
