@@ -122,6 +122,7 @@ autopair screenshot                         # prints the path of a PNG
 autopair click 720 450                      # in pixels of that PNG
 autopair type "hello" && autopair key return
 autopair leave
+autopair diagnostics                        # what both Macs wrote down lately
 ```
 
 `autopair help` has the rest. The other Mac has to allow remote control, as above.

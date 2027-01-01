@@ -40,3 +40,5 @@ one 21 "stays awake on battery" awake.blood 's/see\.plugged == \.Some\(true\)/tr
 one 22 "falls asleep in the middle of an update" awake.blood 's/see\.shut \|\| a\.said/a.said/' &
 one 23 "unplugged while it's shut, it stays awake" awake.blood 's/\[\.NeverSleep\(false\), \.SleepNow\]/[.NeverSleep(false)]/' &
 wait
+one 24 "a lent window stays behind its app's others" lend.blood 's/l\.out\.push\(\.Front\)/{}/' &
+wait

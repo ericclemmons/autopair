@@ -40,6 +40,7 @@ While peeking:
   autopair type WORDS                "-" reads them from the standard input
   autopair key cmd+shift+t           also return, tab, escape, delete, up, f5 …
 
+  autopair diagnostics               what this Mac and the others wrote down lately
   autopair retry                     connect the keyboard and trackpad again
 
 MAC is part of its name, and only needed if there are several."#
@@ -121,7 +122,7 @@ pub fn ask_the_app(typed: Vec<str>) needs { Os } {
 // ── Answering ───────────────────────────────────────────────────────────────
 
 /// What somebody waits for.
-@derive(Eq) pub enum Want { Windows, Window { words: str, hidden: bool }, Looking, Picture, Done }
+@derive(Eq) pub enum Want { Diagnostics, Windows, Window { words: str, hidden: bool }, Looking, Picture, Done }
 pub struct Caller { priv id: u32, priv fd: i32, priv want: Want, priv with: str }
 const WAITS: u64 = 30000
 
@@ -218,6 +219,7 @@ priv fn obey_words(h: u64, fd: i32, typed: Vec<str>) -> Result<Option<str>, str>
         "status" => return .Ok(.Some(overview(h)))
         "retry" => { tell(h, .Retry); return .Ok(.Some(with<str>(h) { mut a => a.status() })) }
         "leave" => { stop_viewing(h, "stopped from the command line"); return .Ok(.Some("")) }
+        "diagnostics" => { wait_with(h, fd, .Diagnostics, ""); ask_all(h, .Diagnostics, []); return .Ok(.None) }
         "windows" => {
             let id = match which_mac(h, if n > 1 { words[1] } else { "" }) { .Ok(id) => id, .Err(why) => return .Err(why) }
             wait_with(h, fd, .Windows, id)
