@@ -80,6 +80,8 @@ priv struct Host {
     modifiers: u64
     /// The guest looks at one window only, and this is it. `turn` is the recording that counts.
     window: u32, turn: u32
+    /// Or the whole screen, filled by this one. 0: as it is.
+    fill: u32
     /// How far down its screen it begins, under the menu bar; and its buttons and the menus, as the guest knows them.
     top: i64, lights: Option<Vec<autopair.Spot>>, menus: (u16, u16)
     /// The guest pressed near its top, when it was here. If it moves, they drag it by its title bar. `grip` counts down.
@@ -207,7 +209,8 @@ pub fn start_hosting(h: u64, from: str, wants: str) -> Result<str, str> needs { 
     let (allowed, who, real) = with<(bool, Option<autopair.Trusted>, bool)>(h) { mut a => (a.peek.allowed, a.trust.find(from), a.peek.real) }
     let .Some(guest) = who else { return .Err("off") }
     if !allowed { log(h, "peek: ${guest.name} asked, but it isn't allowed here"); return .Err("off") }
-    let .Some((size, window)) = autopair.peek_wish(wants) else { return .Err("size") }
+    let .Some(wish) = autopair.peek_wish(wants) else { return .Err("size") }
+    let (size, window) = (wish.size, wish.window)
     if real && !Media.may_see() { let _ = Media.ask_to_see(); log(h, "peek: AutoPair may not record the screen yet"); return .Err("screen") }
     // Any number of windows, each once, or the whole screen; and all for the same guest.
     for s in taken_seats(h) {
@@ -216,9 +219,10 @@ pub fn start_hosting(h: u64, from: str, wants: str) -> Result<str, str> needs { 
     }
     // Whoever had the window last puts it back first, and then lends it again.
     let before = with<Option<u64>>(home(h)) { mut a => for i in 1u64..a.seats.len() { if window != 0 && a.seats[i].lend.has(window) { return .Some(a.handles[i]) } }; .None }
-    return host_at(if before is .Some(s) { s } else { new_seat(h) }, guest, size, window)
+    return host_at(if before is .Some(s) { s } else { new_seat(h) }, guest, wish)
 }
-priv fn host_at(h: u64, guest: autopair.Trusted, size: autopair.Size, window: u32) -> Result<str, str> needs { Os } {
+priv fn host_at(h: u64, guest: autopair.Trusted, wish: autopair.Wanted) -> Result<str, str> needs { Os } {
+    let (size, window) = (wish.size, wish.window)
     let name = "peek-${std.enc.hex_str(random(16))}"
     let p = keyed_tcp(h, guest.peek_key(name))
     let l = Kit.nw_listener(p)
@@ -227,7 +231,7 @@ priv fn host_at(h: u64, guest: autopair.Trusted, size: autopair.Size, window: u3
     let id = with<u32>(h) { mut a =>
         let id = a.id()
         a.peek.host.push(Host {
-            id, who: guest.name.clone(), size, listener, line: .None, made: .None, display: 0, stream: .None, encoder: .None
+            id, fill: wish.fill, who: guest.name.clone(), size, listener, line: .None, made: .None, display: 0, stream: .None, encoder: .None
             last: .None, last_at: 0, again: 0, whole: true, waiting: 0, sent: 0, keys: [], buttons: [], top: MENU_BAR, lights: .None, menus: (0, 0), grip: 0, from: (0, 0), at: objc.CgPoint { x: 0.0, y: 0.0 }, pointer: .None, copies: 0, beat: 0, lent: [], awake: .None, picked: .None, going: .None, drawing: false, modifiers: 0, window, turn: 0
         })
         id
@@ -281,7 +285,11 @@ priv fn guest_ready(h: u64, id: u32, line: Obj) needs { Os } {
         with<()>(h) { mut a => for x in mut a.peek.host { x.awake = .Some(awake) } }
         if !may_type(true) { log(h, "peek: AutoPair may not control this Mac yet, so keys and clicks do nothing") }
         if window == 0 { make_screen(h, id, size); find_screen(h, id, 12) }
-    } else if window == 0 { start_encoder(h, id, size) }
+    } else if window == 0 {
+        let n = with<u32>(h) { mut a => for x in a.peek.host { return x.fill }; 0 }
+        if n != 0 { log(h, "peek: they want window $n to fill the screen") }
+        start_encoder(h, id, size)
+    }
     if window == 0 { lend_shortcuts(h) } else { show_window(h, id, window) }
     peek_beat(h, id)
 }
@@ -770,8 +778,31 @@ priv fn recorded(h: u64, id: u32, turn: u32, trouble: Option<str>) needs { Os } 
     if window {
         if trouble.is_some() && (with<bool>(h) { mut a => for x in a.peek.host { return x.turn == turn }; false }) { drop_stream(h) }
         lend(h, .Recording { turn, ok: trouble.is_none() })
-    } else if trouble is .Some(t) { stop_hosting(h, "couldn't record: $t") }
+    } else if trouble is .Some(t) { stop_hosting(h, "couldn't record: $t") } else {
+        let (n, made) = with<(u32, bool)>(h) { mut a => for x in a.peek.host { return (x.fill, x.made.is_some()) }; (0, false) }
+        // On a new screen of ours, this Mac's own one still has to follow. An app that fills it before that keeps the old size.
+        if n != 0 { fill_later(h, id, n, 12, if made { 1800 } else { 100 }) }
+    }
 }
+/// Gives a window its full screen on this Mac, a Space of its own, and goes there. It may still be on its way back from being lent.
+priv fn fill_with(h: u64, id: u32, window: u32, tries: u32) needs { Os } {
+    if tries == 0 || !(with<bool>(h) { mut a => a.peek.hosts(id) }) { return }
+    if (with<bool>(home(h)) { mut a => a.peek.lend.has(window) || a.seats.any({ p => p.lend.has(window) }) }) { fill_later(h, id, window, tries, 300); return }
+    match seek_window(h, window) {
+        .Found { spot } => {
+            if away(h) is .Some(e) {
+                bring_forward(e)
+                if !spot.full { let _ = Media.element_set(e, ns("AXFullScreen"), Media.yes_no(Kit.number_class(), true)) }
+            }
+            let _ = lend_does(h, .Release)
+            // macOS may have been busy with the new display, and then it forgets.
+            if spot.full { log(h, "peek: window $window fills the screen") } else { fill_later(h, id, window, tries, 1500) }
+        }
+        .Gone => ()
+        _ => fill_later(h, id, window, tries, 300)
+    }
+}
+priv fn fill_later(h: u64, id: u32, window: u32, tries: u32, wait: u64) needs { Os } { in_ms(wait, Kit.plain_block() { fill_with(h, id, window, tries - 1) }) }
 
 /// macOS needs a moment before a new display can be recorded.
 priv fn find_screen(h: u64, id: u32, tries: u32) needs { Os } {
@@ -1317,9 +1348,17 @@ pub fn peek_at(h: u64, id: str, window: u32, hidden: bool) needs { Os } {
     if open is .Some(w) { if peeks_for_real(h) { Media.to_front(w, .None); Kit.activate(Kit.app(Kit.app_class()), true) }; return }
     // Any number of windows, or the whole screen.
     for s in taken_seats(h) { if (with<bool>(s) { mut a => a.peek.view.any({ v => v.with == id && (window == 0 || v.target == 0 || v.target == window) }) }) { stop_viewing(s, "looking elsewhere") } }
-    view_at(new_seat(h), id, window, hidden)
+    view_at(new_seat(h), id, window, 0, hidden)
 }
-priv fn view_at(h: u64, id: str, window: u32, hidden: bool) needs { Os } {
+pub fn seats_looking_at(h: u64, window: u32) -> Vec<u64> { [s for s in taken_seats(h) if with<bool>(s) { mut a => a.peek.view.any({ v => v.target == window && window != 0 }) }] }
+/// From one window to the whole screen, where the app gets a full screen of its own, as on any Mac.
+pub fn fill_screen(h: u64) needs { Os } {
+    let .Some((id, window)) = with<Option<(str, u32)>>(h) { mut a => for v in a.peek.view { return .Some((v.with.clone(), v.target)) }; .None } else { return }
+    let all = home(h)
+    for s in taken_seats(all) { if (with<bool>(s) { mut a => a.peek.view.any({ v => v.with == id }) }) { stop_viewing(s, "on to the entire screen") } }
+    view_at(new_seat(all), id, 0, window, false)
+}
+priv fn view_at(h: u64, id: str, window: u32, fill: u32, hidden: bool) needs { Os } {
     let copies = Media.copies(Kit.pasteboard(Kit.pasteboard_class()))
     let t = now()
     let made = with<Option<u32>>(h) { mut a =>
@@ -1341,7 +1380,7 @@ priv fn view_at(h: u64, id: str, window: u32, hidden: bool) needs { Os } {
         let (w, tall) = inside(sw, sh, window != 0)
         size = autopair.Size.read("${w.to_u64()}x${tall.to_u64()}") ?? size
     }
-    ask_to_peek(h, id, if window == 0 { size.text() } else { "window:$window:${size.text()}" }, view)
+    ask_to_peek(h, id, if fill != 0 { "full:$fill:${size.text()}" } else if window == 0 { size.text() } else { "window:$window:${size.text()}" }, view)
 }
 /// Why it can't be, and what to do about it.
 pub fn refusal(name: str, why: str) -> str {
@@ -1491,20 +1530,10 @@ priv fn show_lights(h: u64) needs { Os } {
     let .Some((w, theirs)) = state else { return }
     for n in 0u64..3 { if Media.light(w, n) is .Some(b) { Media.set_hidden(b, theirs) } }
 }
-priv fn is_full(w: Obj) -> bool needs { Os } { Media.style(w) & 16384 != 0 }
-/// In a full screen, somebody's window has their menu bar at the top. Ours would come down over it.
-@c_fn("ap_full_looks") pub fn full_looks_cb(this: Obj, cmd: objc.ObjcSel, w: Obj, usual: i64) -> u64 {
-    provide { Os } {
-        let windowed = match seat_showing(home_of(this), w) { .Some(h) => with<bool>(h) { mut a => a.peek.view.any({ v => v.windowed }) }, .None => false }
-        // Full screen, without Dock and menu bar.
-        if windowed { 1024 | 2 | 8 } else { usual.to_u64() }
-    }
-}
 /// Our window follows the pointer, from where it was grabbed.
 priv fn go_along(h: u64) needs { Os } {
     let state = with<Option<(Obj, objc.CgPoint, objc.CgPoint)>>(h) { mut a => for v in a.peek.view { if v.moving { return .Some((v.window ?? return .None, v.grabbed.0, v.grabbed.1)) } }; .None }
     let .Some((w, from, was)) = state else { return }
-    if is_full(w) { return }
     let at = Media.mouse(Media.event_class())
     Media.move_to(w, objc.CgPoint { x: was.x + at.x - from.x, y: was.y + at.y - from.y })
 }
@@ -1521,7 +1550,7 @@ priv fn fit_to_it(h: u64) needs { Os } {
     }
     let .Some((w, size)) = state else { return }
     let b = Kit.bounds(Media.content_view(w))
-    if is_full(w) || Media.being_sized(w) || (std.f64.abs(b.size.width - size.w.to_f64()) < 2.0 && std.f64.abs(b.size.height - size.h.to_f64()) < 2.0) { return }
+    if Media.being_sized(w) || (std.f64.abs(b.size.width - size.w.to_f64()) < 2.0 && std.f64.abs(b.size.height - size.h.to_f64()) < 2.0) { return }
     Media.set_inside(w, objc.CgSize { width: size.w.to_f64(), height: size.h.to_f64() })
 }
 
@@ -1534,9 +1563,9 @@ priv fn open_window(h: u64, id: u32) needs { Os } {
     // Titled, closable, can be made smaller and bigger.
     let w = Media.init_window(Kit.alloc(Media.window_class()), rect(0.0, 0.0, ww, wh), if windowed { 32783 } else { 15 }, 2, false)
     Media.set_released(w, false)
-    // Either can have a full screen here. macOS would move a window by its top, where their menus are:
+    // Only a whole screen gets a full screen here. macOS would move a window by its top, where their menus are:
     // `go_along` moves it, by the free part of their menu bar or when theirs would have moved.
-    Media.set_behavior(w, 128)
+    Media.set_behavior(w, if windowed { 512 } else { 128 })
     if windowed { Media.set_clear_title(w, true); Media.set_title_hidden(w, 1); Media.set_movable(w, false); Media.set_smallest(w, objc.CgSize { width: 660.0, height: 420.0 }) }
     Media.set_mouse_moved(w, true)
     Media.set_background(w, color(if windowed { 0x1E1E1E } else { 0xA51C3F }, 1.0))
@@ -1794,9 +1823,9 @@ priv fn typed(h: u64, id: u32, w: Obj, e: Obj) -> bool needs { Os } {
         let code = Media.event_code(e)
         let flags = autopair.peek_flags(code, Media.event_flags(e))
         let down = kind == 10 || (kind == 12 && modifier_down(code, flags))
-        // Theirs would fill a screen nobody sees. Ours does, and theirs gets its size.
+        // It would fill a screen nobody sees.
         if kind != 12 && autopair.wants_full(code, Media.event_flags(e)) && (with<bool>(h) { mut a => a.peek.view.any({ v => v.windowed }) }) {
-            if down { in_ms(1, Kit.plain_block() { Media.toggle_full(w, .None) }) }
+            if down { in_ms(1, Kit.plain_block() { fill_screen(h) }) }
             return true
         }
         if kind == 12 {
@@ -1870,7 +1899,7 @@ priv fn for_our_window(h: u64, w: Obj, e: Obj, kind: u64, held: bool, x: f64, y:
     if pressed is .Some(n) && (kind == 2 || kind == 6) {
         if kind == 6 { return .Some(true) }
         with<()>(h) { mut a => for v in mut a.peek.view { v.light = .None } }
-        if light == .Some(n) { in_ms(1, Kit.plain_block() { if n == 0 { stop_viewing(h, "the window was closed") } else if n == 3 { stop_viewing(h, "disconnected in the window") } else if n == 1 { if !is_full(w) { Media.minimize(w, .None) } } else { Media.toggle_full(w, .None) } }) }
+        if light == .Some(n) { in_ms(1, Kit.plain_block() { if n == 0 { stop_viewing(h, "the window was closed") } else if n == 3 { stop_viewing(h, "disconnected in the window") } else if n == 1 { Media.minimize(w, .None) } else { fill_screen(h) } }) }
         return .Some(true)
     }
     if light is .Some(n) {
@@ -1879,15 +1908,14 @@ priv fn for_our_window(h: u64, w: Obj, e: Obj, kind: u64, held: bool, x: f64, y:
         return .Some(true)
     }
     // Our own buttons, as long as theirs are unknown; and the edges, to change the size.
-    let button = lights.is_empty() && !is_full(w) && x < 84.0 && y < 32.0
-    let full = is_full(w)
-    let edge = !full && kind != 22 && (x < 4.0 || y < 4.0 || x > b.size.width - 4.0 || y > b.size.height - 4.0)
+    let button = lights.is_empty() && x < 84.0 && y < 32.0
+    let edge = kind != 22 && (x < 4.0 || y < 4.0 || x > b.size.width - 4.0 || y > b.size.height - 4.0)
     if kind == 1 { with<()>(h) { mut a => for v in mut a.peek.view { v.ours = button || edge } } }
     if button || edge { return .Some(false) }
     if kind == 1 {
         let now_ = (Media.mouse(Media.event_class()), Media.frame(w).origin)
         with<()>(h) { mut a => for v in mut a.peek.view { v.grabbed = now_ } }
-        if !full && autopair.free_bar(menus, x / scale, y / scale) { with<()>(h) { mut a => for v in mut a.peek.view { v.moving = true } }; return .Some(true) }
+        if autopair.free_bar(menus, x / scale, y / scale) { with<()>(h) { mut a => for v in mut a.peek.view { v.moving = true } }; return .Some(true) }
     }
     .None
 }
