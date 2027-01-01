@@ -25,7 +25,8 @@ namespace autopair
     pub gadgets: Vec<Gadget>, pub macs: Vec<OtherMac>
     /// The handoff, if something is going on with it, or wrong.
     pub news: Option<str>, pub may_retry: bool
-    pub using: Option<Using>
+    /// All that's open: the screen, or any number of windows.
+    pub using: Vec<Using>
     /// The name of the Mac that uses this one.
     pub guest: Option<str>
 }
@@ -48,9 +49,12 @@ pub fn Glance.lines(g: Glance) -> Vec<Line> {
     }
     out
 }
-priv fn Glance.using_it(g: Glance, m: OtherMac) -> Option<Using> { if g.using is .Some(u) && u.id == m.id { .Some(u.clone()) } else { .None } }
+priv fn Glance.using_it(g: Glance, m: OtherMac) -> Vec<Using> { [u.clone() for u in g.using if u.id == m.id] }
 priv fn Glance.how(g: Glance, m: OtherMac) -> (str, Tint) {
-    if g.using_it(m) is .Some(u) {
+    let using = g.using_it(m)
+    if using.len() > 1 { return ("You're using ${using.len()} windows", .Green) }
+    if using.len() == 1 {
+        let u = using[0]
         let what = if u.window == 0 { "its screen" } else if u.title.is_empty() { "one window" } else { shortened(u.title, 40) }
         return if u.seen { ("You're using $what", .Green) } else { ("Opening $what…", .Green) }
     }
@@ -61,22 +65,22 @@ priv fn Glance.how(g: Glance, m: OtherMac) -> (str, Tint) {
 pub fn Glance.inside(g: Glance, m: OtherMac) -> Vec<Line> {
     let out: Vec<Line> = []
     let using = g.using_it(m)
-    let window: Option<u32> = if using is .Some(u) { .Some(u.window) } else { .None }
+    let open = [u.window for u in using]
     if g.guest == .Some(m.name.clone()) { out.push(.Do { text: "Stop It Using This Mac", command: "peek-stop", ticked: false }); out.push(.Rule) }
-    if using.is_some() { out.push(.Do { text: "Stop Remote Control", command: "peek-leave", ticked: false }); out.push(.Rule) }
+    if !using.is_empty() { out.push(.Do { text: "Stop Remote Control", command: "peek-leave", ticked: false }); out.push(.Rule) }
     if !m.there {
         if out.is_empty() { out.push(.Words { text: "It may be asleep, or AutoPair isn't open there" }) }
         return out
     }
     out.push(.Words { text: "Remote Control" })
-    out.push(.Do { text: "Entire Screen", command: "peek:${m.id}", ticked: window == .Some(0) })
+    out.push(.Do { text: "Entire Screen", command: "peek:${m.id}", ticked: open.contains(0) })
     match m.windows {
         .Ok(all) => {
             if !all.is_empty() { out.push(.Rule) }
             for (app, its) in by_app(all) {
-                if its.len() == 1 { out.push(.Do { text: app.clone(), command: "window:${m.id}:${its[0].id}", ticked: window == .Some(its[0].id) }); continue }
-                let inside: Vec<Line> = [.Do { text: shortened(if w.title.is_empty() { app } else { w.title }, 60), command: "window:${m.id}:${w.id}", ticked: window == .Some(w.id) } for w in its]
-                out.push(.More { text: app.clone(), ticked: its.any({ w => window == .Some(w.id) }), inside })
+                if its.len() == 1 { out.push(.Do { text: app.clone(), command: "window:${m.id}:${its[0].id}", ticked: open.contains(its[0].id) }); continue }
+                let inside: Vec<Line> = [.Do { text: shortened(if w.title.is_empty() { app } else { w.title }, 60), command: "window:${m.id}:${w.id}", ticked: open.contains(w.id) } for w in its]
+                out.push(.More { text: app.clone(), ticked: its.any({ w => open.contains(w.id) }), inside })
             }
         }
         .Err(why) => { out.push(.Rule); out.push(.Words { text: match why {

@@ -62,10 +62,12 @@ pub fn send_files(h: u64, all: [Source]) -> Result<str, str> needs { Os } {
 }
 pub fn names_of(all: [Source]) -> Vec<str> { [s.name() for s in all] }
 
+/// Which of our windows.
+priv fn dragged_onto(this: Obj, info: Obj) -> Option<u64> needs { Os } { seat_showing(home_of(this), Media.drag_window(info) ?? return .None) }
 /// Files over our window: the pointer there goes along, and the apps there see them.
 @c_fn("ap_drag_in") pub fn drag_in_cb(this: Obj, cmd: objc.ObjcSel, info: Obj) -> u64 {
     provide { Os } {
-        let h = home_of(this)
+        let h = dragged_onto(this, info) ?? return 0
         let all = dragged(info)
         if all.is_empty() || !drag_to(h, info) { return 0 }
         drive(h, [autopair.Peeked.DragIn { names: names_of(all) }])
@@ -73,14 +75,14 @@ pub fn names_of(all: [Source]) -> Vec<str> { [s.name() for s in all] }
     }
 }
 @c_fn("ap_drag_on") pub fn drag_on_cb(this: Obj, cmd: objc.ObjcSel, info: Obj) -> u64 {
-    provide { Os } { if drag_to(home_of(this), info) { 1 } else { 0 } }
+    provide { Os } { let h = dragged_onto(this, info) ?? return 0; if drag_to(h, info) { 1 } else { 0 } }
 }
 @c_fn("ap_drag_out") pub fn drag_out_cb(this: Obj, cmd: objc.ObjcSel, info: Obj) {
-    provide { Os } { drive(home_of(this), [autopair.Peeked.DragOut]) }
+    provide { Os } { let h = dragged_onto(this, info) ?? return; drive(h, [autopair.Peeked.DragOut]) }
 }
 @c_fn("ap_dropped") pub fn dropped_cb(this: Obj, cmd: objc.ObjcSel, info: Obj) -> bool {
     provide { Os } {
-        let h = home_of(this)
+        let h = dragged_onto(this, info) ?? return false
         let _ = drag_to(h, info)
         let all = dragged(info)
         let said = send_files(h, all)
@@ -214,14 +216,18 @@ priv fn put_source_away(h: u64) needs { Os } {
     if w is .Some(x) { Media.close(x); Kit.drop(x) }
     with<()>(h) { mut a => a.peek.dragging = false }
 }
+/// Whose drag it is. macOS may say so after they're gone, so it isn't only looked for among those who are there.
+priv fn dragging_seat(h: u64, session: u64) -> u64 {
+    with<u64>(home(h)) { mut a => for i in 1u64..a.seats.len() { if a.seats[i].drags.any({ d => d.0 == session }) { return a.handles[i] } }; h }
+}
 /// Apps may copy the files.
 @c_fn("ap_drag_allows") pub fn drag_allows_cb(this: Obj, cmd: objc.ObjcSel, session: Obj, where_: i64) -> u64 {
-    provide { Os } { if (with<bool>(home_of(this)) { mut a => a.peek.refuses }) { 0 } else { 1 } }
+    provide { Os } { if (with<bool>(dragging_seat(home_of(this), session.raw)) { mut a => a.peek.refuses }) { 0 } else { 1 } }
 }
 @c_fn("ap_drag_ended") pub fn drag_ended_cb(this: Obj, cmd: objc.ObjcSel, session: Obj, x: f64, y: f64, how: u64) {
     provide { Os } {
-        let h = home_of(this)
         let raw = session.raw
+        let h = dragging_seat(home_of(this), raw)
         in_ms(1, Kit.plain_block() {
             let turn = with<Option<u32>>(h) { mut a =>
                 let i = a.peek.drags.find_index({ d => d.0 == raw }) ?? return .None

@@ -59,6 +59,8 @@ pub const PEEK_LONGEST: u64 = 33_554_432
     Lights { all: Vec<Spot> }
     /// The menu bar above it: how far its menus reach, and how tall it is. The rest of it is free, to move the window by.
     Menus { wide: u16, tall: u16 }
+    /// Of several windows, the guest has this one in front now, and types there.
+    Front
     /// The guest drags the lent window by its title bar. It stays where it is, and theirs moves.
     Moving
     /// Files are dragged over the picture, and away again.
@@ -174,6 +176,7 @@ pub fn Peeked.frame(p: Peeked) -> Vec<u8> {
         .Bye { why } => { out.push_byte(16); out.push_str(why) }
         .Lights { all } => { out.push_byte(17); for s in all { for n in [s.x, s.y, s.w, s.h] { out.push_u16_be(std.num.clamp(n, 0, 65535).to_u16()) } } }
         .Moving => out.push_byte(18)
+        .Front => out.push_byte(25)
         .Menus { wide, tall } => { out.push_byte(24); out.push_u16_be(wide); out.push_u16_be(tall) }
         .DragIn { names } => { out.push_byte(19); out.push_str(std.text.join(names, "/")) }
         .DragOut => out.push_byte(20)
@@ -237,6 +240,7 @@ pub fn Peeked.read(b: [u8]) -> Option<Peeked> {
             .Some(.Lights { all: [Spot { x: pair(r, i * 8), y: pair(r, i * 8 + 2), w: pair(r, i * 8 + 4), h: pair(r, i * 8 + 6), full: false } for i in 0u64..r.len() / 8] })
         }
         18 => .Some(.Moving)
+        25 => .Some(.Front)
         24 => if r.len() != 4 { .None } else { .Some(.Menus { wide: number(r[0..2]).to_u16(), tall: number(r[2..4]).to_u16() }) }
         // No file has a slash in its name.
         19 => .Some(.DragIn { names: std.text.split(std.text.from_utf8_slice(r) ?? return .None, "/") })

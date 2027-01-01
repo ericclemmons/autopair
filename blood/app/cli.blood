@@ -29,7 +29,7 @@ const USAGE: str = r#"autopair: look at your other Mac, and use it, from here.
       --window NUMBER|WORDS          only that window, in a window here
       --hidden                       show nothing here, only for the commands below.
                                      Ends when it isn't used for 10 minutes
-  autopair leave                     stop peeking
+  autopair leave                     stop peeking, at all of its windows
 
 While peeking:
   autopair screenshot [FILE.png]     prints where it is. Its pixels are the X and Y below
@@ -218,13 +218,13 @@ pub fn windows_known(h: u64, id: str) needs { Os } {
 /// `Ok(None)`: the answer comes later.
 priv fn obey_words(h: u64, fd: i32, typed: Vec<str>) -> Result<Option<str>, str> needs { Os } {
     let words = [w.clone() for w in typed if w == "-" || !w.starts_with("--") || typed[0] == "type"]
-    let looking = with<Option<(str, autopair.Size, bool)>>(h) { mut a => a.peek.looking() }
+    let looking = with<Option<(str, autopair.Size, bool)>>(driven(h)) { mut a => a.peek.looking() }
     if words.is_empty() { return .Err("I don't know '${typed[0]}'. See: autopair help") }
     let n = words.len()
     match words[0] {
         "status" => return .Ok(.Some(overview(h)))
         "retry" => { tell(h, .Retry); return .Ok(.Some(with<str>(h) { mut a => a.status() })) }
-        "leave" => { stop_viewing(h, "stopped from the command line"); return .Ok(.Some("")) }
+        "leave" => { leave(h); return .Ok(.Some("")) }
         "diagnostics" => { wait_with(h, fd, .Diagnostics, ""); ask_all(h, .Diagnostics, []); return .Ok(.None) }
         "windows" => {
             let id = match which_mac(h, if n > 1 { words[1] } else { "" }) { .Ok(id) => id, .Err(why) => return .Err(why) }
@@ -241,7 +241,7 @@ priv fn obey_words(h: u64, fd: i32, typed: Vec<str>) -> Result<Option<str>, str>
                 words = [words[k].clone() for k in 0u64..n if words[k] != typed[i + 1]]
             }
             let id = match which_mac(h, if words.len() > 1 { words[1] } else { "" }) { .Ok(id) => id, .Err(why) => return .Err(why) }
-            if (with<bool>(h) { mut a => a.peek.viewed().is_some() }) { return .Err("This Mac already peeks. End that first: autopair leave") }
+            if (with<bool>(h) { mut a => !a.using().is_empty() }) { return .Err("This Mac already peeks. End that first: autopair leave") }
             let hidden = typed.contains("--hidden")
             if window is .Some(w) {
                 wait_with(h, fd, .Window { words: w, hidden }, id)
@@ -359,8 +359,8 @@ priv fn overview(h: u64) -> str needs { Os } {
         for s in a.saved { out.push("  ${if s.name.is_empty() { s.address.clone() } else { s.name.clone() }}: ${if a.link(s.address).connected { "connected" } else { "not connected" }}") }
         for t in a.trust.trusted { out.push("Other Mac: ${t.name}, ${if a.net.found.any({ f => f.id == t.id }) { "reachable" } else { "not reachable" }}") }
         out.push("May peek at this Mac: ${if a.peek.allowed { "yes" } else { "no" }}")
-        if a.peek.looking() is .Some((id, size, hidden)) { out.push("Peeking at: ${if a.trust.find(id) is .Some(t) { t.name.clone() } else { id.clone() }}, ${size.text()}${if hidden { ", hidden" } else { "" }}") }
-        if a.peek.guest() is .Some(who) { out.push("Peeking at this Mac: $who") }
+        for (id, size, hidden) in a.looking() { out.push("Peeking at: ${if a.trust.find(id) is .Some(t) { t.name.clone() } else { id.clone() }}, ${size.text()}${if hidden { ", hidden" } else { "" }}") }
+        if a.guest() is .Some(who) { out.push("Peeking at this Mac: $who") }
         std.text.join(out, "\n")
     }
 }

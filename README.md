@@ -79,7 +79,7 @@ full-screen Space. It can be shut, as long as it's awake and on the same network
 **Entire Screen** gets a Space of its own. Swipe, or press Control and an arrow key, to go back
 and forth.
 
-An app opens in a window of its own here, with the other Mac's menu bar on top. Move it by the free part of
+An app opens in a window of its own here, with the other Mac's menu bar on top. Open as many as you like. Move it by the free part of
 that menu bar or by the app's title bar. The app's red, yellow and green buttons mean the window here: red ends
 the remote control, and the app stays open there. Resize it, and the window there gets the same size. For as
 long as you use it, that window is on a display of its own that nobody sees on the other Mac. Then it goes back

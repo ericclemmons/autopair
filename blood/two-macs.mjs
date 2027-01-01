@@ -245,6 +245,34 @@ async function commands({ a, b, until }) {
   await until("B notices", () => /stopped looking after \d+/.test(b.log))
 }
 
+/** Any number of B's windows on A. */
+async function several({ a, b, until, stays }) {
+  await b.tell("peeking:on")
+  const id = b.settings.id, count = (log, words) => log.split(words).length - 1
+  const open = () => count(a.log, "peek: opened a window") - count(a.log, "stopped looking at"), seen = () => count(a.log, "peek: looking at B")
+  const guests = () => count(b.log, "is looking\n") - count(b.log, "stopped looking after")
+  await a.tell(`window:${id}:7`, `window:${id}:8`, `window:${id}:9`)
+  await until("three windows, clicked one right after the other, all open", () => open() === 3 && seen() === 3 && guests() === 3)
+  for (const n of [7, 8, 9]) if (!b.log.includes(`they want window ${n}`)) throw new Error(`B never heard of window ${n}`)
+  await a.tell(`window:${id}:8`)
+  await stays("one that's open already doesn't open twice, and all stay", () => open() === 3 && seen() === 3 && guests() === 3, 2)
+  await a.tell("menu")
+  await until("A knows B's windows", () => true)
+  await sleep(700)
+  await a.tell("menu")
+  await until("the menu ticks one and can end them", () => a.log.includes("✓ Pretend App") && a.log.includes("Stop Remote Control"))
+  await a.tell(`peek:${id}`)
+  await until("the entire screen takes their place", () => open() === 1 && guests() === 1 && seen() === 4)
+  await a.tell(`window:${id}:7`, `window:${id}:8`)
+  await until("and two windows take its place", () => open() === 2 && guests() === 2 && seen() === 6)
+  await a.tell("peek-leave")
+  await until("all are closed at once", () => open() === 0 && guests() === 0)
+  await a.tell(`window:${id}:7`, `window:${id}:8`)
+  await until("two again", () => open() === 2 && guests() === 2)
+  await b.tell("peek-stop")
+  await until("B ends them all", () => open() === 0 && guests() === 0)
+}
+
 /** Its charger and its lid. */
 async function lid({ a, until, stays }) {
   const last = () => a.log.match(/awake: .*/g)?.at(-1)
@@ -257,6 +285,6 @@ async function lid({ a, until, stays }) {
   await until("and back on its charger it stays awake again", () => /stays awake when it's shut/.test(last()))
 }
 
-const all = { lid, peeking, commands, pairing, docking, moving, refusing, sleeping, alone }
+const all = { several, lid, peeking, commands, pairing, docking, moving, refusing, sleeping, alone }
 const picked = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(all)
 await Promise.all(picked.map((name) => play(name, all[name])))

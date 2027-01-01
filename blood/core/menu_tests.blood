@@ -25,7 +25,7 @@ priv fn windows() -> Vec<Shared> { [Shared { id: 9, app: "T3 Code", title: "A th
 test "the menu says how things are first, and what to do one step further in" {
     let g = Glance {
         gadgets: [trackpad(true)], macs: [OtherMac { id: "m", name: "Personal", there: true, windows: .Ok(windows()) }], news: .None, may_retry: true
-        using: .Some(Using { id: "m", window: 8, title: "Dia", seen: true }), guest: .None
+        using: [Using { id: "m", window: 8, title: "Dia", seen: true }], guest: .None
     }
     assert told(g.lines(), "") == """
         [Magic Trackpad | Connected]
@@ -45,6 +45,14 @@ test "the menu says how things are first, and what to do one step further in" {
 
         """
 }
+test "several windows at once" {
+    let g = Glance {
+        gadgets: [trackpad(true)], macs: [OtherMac { id: "m", name: "Personal", there: true, windows: .Ok(windows()) }], news: .None, may_retry: false
+        using: [Using { id: "m", window: 8, title: "Dia", seen: true }, Using { id: "m", window: 9, title: "T3 Code", seen: false }], guest: .None
+    }
+    assert told(g.lines(), "").contains("[Personal | You're using 2 windows]")
+    assert [c.0.clone() for c in commands(g.lines()) if c.1] == ["window:m:8", "window:m:9"]
+}
 /// All there can be, one after another.
 test "whatever is going on, the menu holds together" {
     let lists: Vec<Result<Vec<Shared>, str>> = [.Ok([]), .Ok(windows()), .Err("asking"), .Err("off"), .Err("screen"), .Err("silent")]
@@ -52,7 +60,7 @@ test "whatever is going on, the menu holds together" {
         let g = Glance {
             gadgets: [trackpad(connected)], macs: [OtherMac { id: "m", name: "Personal", there, windows: match list { .Ok(all) => .Ok(all.clone()), .Err(e) => .Err(e.clone()) } }, OtherMac { id: "n", name: "Other", there: false, windows: .Err("asking") }]
             news: .None, may_retry: connected, guest: if guest { .Some("Personal") } else { .None }
-            using: if using == 0 { .None } else { .Some(Using { id: "m", window: if using == 1 { 0 } else { using + 5 }, title: "", seen }) }
+            using: if using == 0 { [] } else { [Using { id: "m", window: if using == 1 { 0 } else { using + 5 }, title: "", seen }] }
         }
         let all = commands(g.lines())
         let words = told(g.lines(), "")

@@ -26,7 +26,8 @@ pub struct App {
     /// macOS announces a dock in pieces, so we look again on every step for a while.
     pub looks_until: u64
     pub net: Net
-    pub peek: Peek
+    /// One for every window or screen that's looked at, here or there. `peek` is the one whose `seat` it is, and the others wait in `seats`.
+    pub peek: Peek, pub seats: Vec<Peek>, pub seat: u64, pub handles: Vec<u64>
     pub opening: Option<u32>
     pub pairing: Option<Pairing>
     pub sleep_token: Option<i64>
@@ -42,31 +43,69 @@ pub struct App {
 }
 @derive(Copy) pub struct Pairing { pub call: u32, pub pairer: Obj }
 
+/// What every `h` leads to: the app, and whose seat it is. Everything that's given this `h`, now or later, sees its own `a.peek`.
+/// Seat 0 stays empty, but for what counts for all of them: whether it's allowed.
+@derive(Copy) pub struct Seat { app: u64, n: u64 }
 /// Short looks and changes. Nothing inside may call back into the app.
 pub fn with<R: ?Discard>(h: u64, f: (mut App) -> R from { f }) -> R {
-    let a = std.hot.box_take<App>(h)
+    let a = taken(h)
     let r = f(mut a)
-    std.hot.box_put<App>(h, move a)
+    put_back(h, move a)
     r
 }
+priv fn seat(h: u64) -> Seat { std.hot.with_box<Seat, Seat>(h) { s => s } }
+pub fn seat_in(h: u64) -> u64 { seat(h).n }
+pub fn taken(h: u64) -> App {
+    let s = seat(h)
+    let a = std.hot.box_take<App>(s.app)
+    a.sit(s.n)
+    a
+}
+pub fn put_back(h: u64, move a: App) { std.hot.box_put<App>(seat(h).app, move a) }
+priv fn App.sit(mut a: App, n: u64) {
+    if n == a.seat { return }
+    let empty = Peek.new(false)
+    let last = std.mem.replace(mut a.peek, move empty)
+    let hole = std.mem.replace(mut a.seats[a.seat], move last)
+    a.peek = std.mem.replace(mut a.seats[n], move hole)
+    a.seat = n
+}
+/// The app's own `h`, with seat 0.
+pub fn first_seat(move a: App) -> u64 {
+    let app = std.hot.box_new<App>(move a)
+    let h = std.hot.box_new<Seat>(Seat { app, n: 0 })
+    with<()>(h) { mut b => b.handles = [h] }
+    h
+}
+pub fn home(h: u64) -> u64 { with<u64>(h) { mut a => a.handles[0] } }
+/// A seat of its own. None is given twice: something may still come for who had it.
+pub fn new_seat(h: u64) -> u64 {
+    let app = seat(h).app
+    let n = with<u64>(home(h)) { mut a => a.seats.push(Peek { real: a.peek.real, hands: a.peek.hands, ..Peek.new(false) }); a.seats.len() - 1 }
+    let new_ = std.hot.box_new<Seat>(Seat { app, n })
+    with<()>(h) { mut a => a.handles.push(new_) }
+    new_
+}
+/// Everybody who looks or is looked at, the newest last.
+pub fn taken_seats(h: u64) -> Vec<u64> { with<Vec<u64>>(home(h)) { mut a => [a.handles[i] for i in 1u64..a.seats.len() if a.seats[i].taken()] } }
 pub fn App.id(mut a: App) -> u32 { a.ids += 1; a.ids }
 
 pub fn tell(h: u64, move event: autopair.Event) needs { Os } {
-    let a = std.hot.box_take<App>(h)
+    let a = taken(h)
     a.inbox.push(move event)
     let busy = a.busy
     a.busy = true
-    std.hot.box_put<App>(h, move a)
+    put_back(h, move a)
     if busy { return }
     loop {
-        let b = std.hot.box_take<App>(h)
+        let b = taken(h)
         if b.inbox.is_empty() {
             b.busy = false
-            std.hot.box_put<App>(h, move b)
+            put_back(h, move b)
             break
         }
         let events = std.mem.take(mut b.inbox)
-        std.hot.box_put<App>(h, move b)
+        put_back(h, move b)
         // What they lead to joins the inbox, for the next round.
         for e in events {
             let effects = with<Vec<autopair.Effect>>(h) { mut a =>

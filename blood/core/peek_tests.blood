@@ -137,7 +137,7 @@ test "a modifier counts at once in a drag, and Caps Lock always" {
 
 test "files and buttons cross over, whatever they are called" {
     let all: Vec<Peeked> = [
-        .Lights { all: [Spot { x: 20, y: 18, w: 14, h: 14, full: false }, Spot { x: 40, y: 18, w: 14, h: 14, full: false }] }, .Lights { all: [] }, .Moving, .Menus { wide: 520, tall: 30 }
+        .Lights { all: [Spot { x: 20, y: 18, w: 14, h: 14, full: false }, Spot { x: 40, y: 18, w: 14, h: 14, full: false }] }, .Lights { all: [] }, .Moving, .Menus { wide: 520, tall: 30 }, .Front
         .DragIn { names: ["Screenshot 2026-12-31 at 7.17.39\u{202F}PM.png", "Grüße 👋.txt"] }, .DragOut, .Piece { file: 1, bytes: [0u8, 255] }, .Piece { file: 0, bytes: [] }, .Dropped
     ]
     for p in all { assert Peeked.read(p.frame()[4..]) == .Some(p.clone()) }

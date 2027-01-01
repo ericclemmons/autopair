@@ -27,7 +27,7 @@ pub fn main() {
         let nw = provide { std.Unsafe } { Nw { off: Kit.nw_off().read(), default: Kit.nw_default().read(), message: Kit.nw_message().read() } }
         let icon = Kit.keep(Kit.status_item(Kit.bar(Kit.bar_class()), -1.0))
         let me = Kit.new(delegate_class())
-        let h = std.hot.box_new<App>(App.new(root, option(args, "--profile") ?? "Main", title, real, args.contains("--quiet"), args.contains("--screen"), args.contains("--hands"), me, icon, nw))
+        let h = first_seat(App.new(root, option(args, "--profile") ?? "Main", title, real, args.contains("--quiet"), args.contains("--screen"), args.contains("--hands"), me, icon, nw))
         mark(me, h)
         let menu = Kit.new(Kit.menu_class())
         Kit.set_delegate(menu, .Some(me))
@@ -118,7 +118,7 @@ priv fn App.new(root: str, profile: str, title: str, real: bool, quiet: bool, sc
         hardware: s.hardware.clone(), saved: s.devices.clone()
         pretend: Pretend { display: false, dock: false, power: .Some(true), shut: false, never_sleeps: false, paired: s.pretend_paired.clone(), deeds: [] }
         displays: external_displays(), attached: attached_hardware(), looks_until: 0
-        net: Net.new(), peek: Peek { real: real || screen, hands: real || hands, ..Peek.new(s.peek ?? false) }, opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0, crashed: false, callers: []
+        net: Net.new(), peek: Peek { real: real || screen, hands: real || hands, ..Peek.new(s.peek ?? false) }, seats: [Peek.new(false)], seat: 0, handles: [], opening: .None, pairing: .None, sleep_token: .None, inbox: [], busy: false, armed: .None, shown: "", ids: 0, crashed: false, callers: []
     }
     if !real { a.set_desk() }
     a
