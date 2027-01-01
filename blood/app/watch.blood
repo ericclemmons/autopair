@@ -150,3 +150,67 @@ pub fn allow_sleep(h: u64) needs { Os } {
     log(h, "sleep: go ahead")
     if token is .Some(t) { let _ = Kit.allow_power_change(root, t) }
 }
+
+// ── The lid ─────────────────────────────────────────────────────────────────
+
+const LOOK_EVERY: u64 = 5000
+
+pub fn watch_lid(h: u64, me: Obj) needs { Os } {
+    if is_real(h) && Kit.power_loop(Calls.charger(), h) is .Some(s) { Kit.add_source(Kit.main_loop(), s, ns("kCFRunLoopDefaultMode")) }
+    Kit.listen_for(Kit.news(Kit.news_class()), me, sel(c"ending:"), ns("NSApplicationWillTerminateNotification"), .None)
+    look_at_lid(h)
+}
+priv fn look_at_lid(h: u64) needs { Os } {
+    let allowed = "${with<str>(h) { mut a => a.folder() }}/may stay awake"
+    if (std.sys.Fs.read_text(allowed) ?? "no") != "no" { let _ = command("/bin/rm -f '$allowed'"); with<()>(h) { mut a => a.awake.was_allowed() } }
+    stay_awake(h)
+    in_ms(LOOK_EVERY, Kit.plain_block() { look_again(h) })
+}
+priv fn look_again(h: u64) needs { Os } { look_at_lid(h) }
+@c_fn("ap_charger") pub fn charger_cb(h: u64) { provide { Os } { stay_awake(h) } }
+@c_fn("ap_ending") pub fn ending_cb(this: Obj, cmd: objc.ObjcSel, note: Obj) {
+    provide { Os } {
+        let h = home_of(this)
+        let see = lid(h)
+        keep_awake(h, with<Vec<autopair.AwakeEffect>>(h) { mut a => a.awake.end(see) })
+    }
+}
+pub fn stay_awake(h: u64) needs { Os } {
+    let see = lid(h)
+    keep_awake(h, with<Vec<autopair.AwakeEffect>>(h) { mut a => a.awake.step(see) })
+}
+priv fn lid(h: u64) -> autopair.Lid needs { Os } {
+    if !is_real(h) { return with<autopair.Lid>(h) { mut a => autopair.Lid { plugged: a.pretend.power, shut: a.pretend.shut, never_sleeps: a.pretend.never_sleeps } } }
+    let s = Kit.service(0, Kit.matching(c"IOPMrootDomain"))
+    if s == 0 { return autopair.Lid { plugged: external_power(), shut: false, never_sleeps: false } }
+    defer { let _ = Kit.drop_service(s) }
+    autopair.Lid { plugged: external_power(), shut: says_yes(s, "AppleClamshellState"), never_sleeps: says_yes(s, "SleepDisabled") }
+}
+priv fn says_yes(s: u32, key: str) -> bool needs { Os } { if first_property(s, [key.clone()]) is .Some(v) { Kit.u64_value(v) != 0 } else { false } }
+priv fn command(line: str) -> bool needs { Os } { provide { std.mem.Arena } { Kit.shell(std.ffi.CStr.from_str(line) ?? c"false") == 0 } }
+
+const PMSET: str = "/usr/bin/pmset -a disablesleep"
+priv fn keep_awake(h: u64, all: Vec<autopair.AwakeEffect>) needs { Os } {
+    let real = is_real(h)
+    for x in all {
+        match x {
+            .NeverSleep(yes) => {
+                let done = if real { command("/usr/bin/sudo -n $PMSET ${if yes { "1" } else { "0" }} >/dev/null 2>&1") } else { with<()>(h) { mut a => a.pretend.never_sleeps = yes }; true }
+                if !done { with<()>(h) { mut a => a.awake.was_refused() }; log(h, "awake: needs a password once, in the settings"); return }
+                log(h, if yes { "awake: plugged in, this Mac stays awake when it's shut" } else { "awake: this Mac sleeps when it's shut" })
+            }
+            .SleepNow => { log(h, "awake: shut and on battery, so it sleeps now"); if real { let _ = command("/usr/bin/pmset sleepnow >/dev/null 2>&1") } }
+        }
+    }
+}
+/// macOS asks for a password once, and from then on we may use this one switch, and nothing else.
+pub fn allow_awake(h: u64) needs { Os } {
+    log(h, "awake: asking for the password")
+    if !is_real(h) { return }
+    let rule = "#${Kit.uid()} ALL=(root) NOPASSWD: $PMSET 0, $PMSET 1"
+    let as_root = "t=$$(/usr/bin/mktemp) && echo '$rule' > $$t && /usr/sbin/visudo -cf $$t && /usr/bin/install -o root -g wheel -m 440 $$t /etc/sudoers.d/autopair && /bin/rm -f $$t"
+    let why = "AutoPair wants to keep this Mac awake with its lid shut while it is plugged in. It asks once."
+    let script = "do shell script \"$as_root\" with prompt \"$why\" with administrator privileges"
+    // Whoever types may take a while. The file tells us.
+    let _ = command("(/usr/bin/osascript >/dev/null 2>&1 <<'END'\n$script\nEND\n[ -f /etc/sudoers.d/autopair ] && /usr/bin/touch '${with<str>(h) { mut a => a.folder() }}/may stay awake') &")
+}

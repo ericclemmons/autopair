@@ -85,6 +85,7 @@ pub extern service Kit {
     @objc("processIdentifier") fn pid(a: Obj) -> i32
     @objc("terminate") fn ask_to_quit(a: Obj) -> bool
     fn signal(pid: i32, signal: i32) -> i32 = "kill"
+    fn uid() -> u32 = "getuid"
     fn shell(command: std.ffi.CStr) -> i32 = "system"
     fn create(path: std.ffi.CStr, mode: u32) -> i32 = "creat"
     fn point_at(fd: i32, to: i32) -> i32 = "dup2"
@@ -218,6 +219,13 @@ pub extern service Kit {
     fn allow_power_change(root: u32, token: i64) -> i32 = "IOAllowPowerChange"
     fn power_sources() -> Option<Obj> = "IOPSCopyPowerSourcesInfo"
     fn power_source(info: Obj) -> Option<Obj> = "IOPSGetProvidingPowerSourceType"
+    fn power_loop(f: std.ffi.CFn<fn(u64) -> ()>, ctx: u64) -> Option<Obj> = "IOPSNotificationCreateRunLoopSource"
+    fn main_loop() -> Obj = "CFRunLoopGetMain"
+    fn add_source(loop_: Obj, source: Obj, mode: Obj) = "CFRunLoopAddSource"
+    fn service(port: u32, move match_: Obj) -> u32 = "IOServiceGetMatchingService"
+    @objc_class("NSNotificationCenter") fn news_class() -> objc.ObjcClass
+    @objc("defaultCenter") fn news(c: objc.ObjcClass) -> Obj
+    @objc("addObserver:selector:name:object:") fn listen_for(c: Obj, me: Obj, s: objc.ObjcSel, name: Obj, from: Option<Obj>)
 
     // The local network
     @c_symbol("_nw_parameters_configure_protocol_disable") fn nw_off() -> std.ffi.Ptr<u64>

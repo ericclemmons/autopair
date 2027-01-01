@@ -1,0 +1,92 @@
+/// A Mac with a lid and a charger, on the real `core` and a made-up macOS. Random orders of what can happen to it.
+namespace scenes
+
+const LOOKS: u64 = 5
+@derive(Copy) priv struct Laptop {
+    awake: autopair.Awake, plugged: bool, shut: bool, allowed: bool
+    /// Displays besides its own, real ones or ours for a lent window.
+    displays: u64, never_sleeps: bool, asleep: bool, sleeps: u64
+}
+@derive(Copy, Eq, Show) enum Happens { PlugIn, Unplug, Shut, Open, Display, NoDisplay, Forget, Crash, Update, Allow, Wait(u64) }
+
+priv fn laptop(allowed: bool) -> Laptop {
+    let l = Laptop { awake: autopair.Awake.new(), plugged: true, shut: false, allowed, displays: 0, never_sleeps: false, asleep: false, sleeps: 0 }
+    l.look()
+    l
+}
+priv fn Laptop.sleep(mut l: Laptop) { if !l.asleep { l.asleep = true; l.sleeps += 1 } }
+priv fn Laptop.see(l: Laptop) -> autopair.Lid { autopair.Lid { plugged: .Some(l.plugged), shut: l.shut, never_sleeps: l.never_sleeps } }
+/// What macOS does about the lid when it's shut, and when a display or the power goes: with both, it takes the Mac for a docked one.
+priv fn Laptop.consider(mut l: Laptop) { if l.shut && !l.never_sleeps && !(l.plugged && l.displays > 0) { l.sleep() } }
+priv fn Laptop.does(mut l: Laptop, all: Vec<autopair.AwakeEffect>) {
+    for x in all {
+        match x {
+            .NeverSleep(yes) => if l.allowed { l.never_sleeps = yes } else { l.awake.was_refused() }
+            .SleepNow => if l.never_sleeps { } else { l.sleep() }
+        }
+    }
+}
+/// A sleeping Mac runs nothing.
+priv fn Laptop.look(mut l: Laptop) { if !l.asleep { l.does(l.awake.step(l.see())) } }
+/// The last one takes the displays it made with it.
+priv fn Laptop.start(mut l: Laptop) { l.displays = 0; l.consider(); l.awake = autopair.Awake.new(); l.look() }
+priv fn Laptop.turn(mut l: Laptop, x: Happens) {
+    match x {
+        .PlugIn => { l.plugged = true; l.look() }
+        .Unplug => { l.plugged = false; l.look() }
+        .Shut => { l.shut = true; l.consider() }
+        .Open => { l.shut = false; l.asleep = false; l.look() }
+        .Display => l.displays += 1
+        .NoDisplay => if l.displays > 0 { l.displays -= 1; l.consider() }
+        .Forget => if !l.shut { l.never_sleeps = false }
+        .Crash => if !l.asleep { l.start() }
+        .Update => if !l.asleep { l.does(l.awake.end(l.see())); l.start() }
+        .Allow => if !l.allowed && !l.shut { l.allowed = true; l.awake.was_allowed(); l.look() }
+        .Wait(seconds) => for _ in 0u64..seconds / LOOKS { l.look() }
+    }
+}
+priv fn any_happening(mut t: std.Tape) -> Happens {
+    match t.pick(15) {
+        0 | 1 => .PlugIn, 2 | 3 => .Unplug, 4 | 5 => .Shut, 6 => .Open, 7 | 8 => .Display, 9 | 10 => .NoDisplay, 11 => .Forget, 12 => .Crash, 13 => .Update
+        _ => if t.pick(3) == 0 { .Allow } else { .Wait(600) }
+    }
+}
+priv fn any_day(mut t: std.Tape, mut reach: verify.ReachTracker) -> verify.Check {
+    let l = laptop(t.pick(4) != 0)
+    for _ in 0u64..3 + t.pick(24) {
+        let x = any_happening(mut t)
+        // Somebody may have changed it a moment ago; AutoPair looks again within seconds.
+        l.turn(.Wait(LOOKS))
+        let (sleeps, was_plugged) = (l.sleeps, l.plugged)
+        l.turn(x)
+        let slept = l.sleeps > sleeps
+        let _ = reach.always("plugged in, it never falls asleep", !(slept && l.allowed && l.plugged && was_plugged))
+        let _ = reach.always("shut and on battery, it sleeps", !l.allowed || !l.shut || l.plugged || l.asleep)
+        let _ = reach.always("on battery, it does as macOS likes", l.plugged || l.asleep || !l.never_sleeps)
+        let _ = reach.always("without the password, it's all up to macOS", l.allowed || !l.never_sleeps)
+        let _ = reach.sometimes("a display goes while it's shut, and it stays awake", x == .NoDisplay && l.shut && l.displays == 0 && !l.asleep)
+        let _ = reach.sometimes("it falls asleep when it's unplugged", slept && x == .Unplug)
+    }
+    .Pass
+}
+test "every order of lid and charger keeps the rules" (seed: u64) {
+    let proof = verify.simulate("awake", .{ seed: seed + 1, trials: 2000, max_steps: 160 }) { mut t, mut reach => any_day(mut t, mut reach) }
+    proof.assert_ok()
+}
+test "what happened on New Year's Eve: a window was lent with the lid shut, and given back" {
+    let l = laptop(true)
+    for x in [Happens.Shut, .Wait(20), .Display, .Wait(25), .NoDisplay, .Wait(600)] { l.turn(x) }
+    assert l.sleeps == 0
+}
+test "shut for the night on its charger, then taken along" {
+    let l = laptop(true)
+    for x in [Happens.Shut, .Wait(36_000)] { l.turn(x) }
+    assert !l.asleep
+    l.turn(.Unplug)
+    assert l.asleep && !l.never_sleeps
+}
+test "updated while it's shut" {
+    let l = laptop(true)
+    for x in [Happens.Display, .Shut, .Wait(60), .Update, .Wait(3600)] { l.turn(x) }
+    assert l.sleeps == 0
+}

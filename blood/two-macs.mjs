@@ -233,6 +233,18 @@ async function commands({ a, b, until }) {
   await until("B notices", () => /stopped looking after \d+/.test(b.log))
 }
 
-const all = { peeking, commands, pairing, docking, moving, refusing, sleeping, alone }
+/** Its charger and its lid. */
+async function lid({ a, until, stays }) {
+  const last = () => a.log.match(/awake: .*/g)?.at(-1)
+  await until("plugged in, the lid doesn't count", () => /stays awake when it's shut/.test(last()))
+  await a.tell("lid:shut")
+  await stays("shut, A stays awake", () => /stays awake when it's shut/.test(last()), 6)
+  await a.tell("power:battery")
+  await until("unplugged, it sleeps", () => /on battery, so it sleeps now/.test(last()))
+  await a.tell("lid:open", "power:ac", "power:battery", "power:ac")
+  await until("and back on its charger it stays awake again", () => /stays awake when it's shut/.test(last()))
+}
+
+const all = { lid, peeking, commands, pairing, docking, moving, refusing, sleeping, alone }
 const picked = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(all)
 await Promise.all(picked.map((name) => play(name, all[name])))

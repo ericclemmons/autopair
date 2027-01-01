@@ -21,6 +21,8 @@ pub extern service Calls {
     @c_symbol("ap_displays") fn displays() -> std.ffi.CFn<fn(u32, u32, u64) -> ()>
     @c_symbol("ap_hardware") fn hardware() -> std.ffi.CFn<fn(u64, u32) -> ()>
     @c_symbol("ap_power") fn power() -> std.ffi.CFn<fn(u64, u32, u32, i64) -> ()>
+    @c_symbol("ap_charger") fn charger() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("ap_ending") fn ending() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
     @c_symbol("ap_frame") fn frame() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Obj, i64) -> ()>
     @c_symbol("ap_stream_ended") fn stream_ended() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj, Option<Obj>) -> ()>
     @c_symbol("ap_window_closed") fn window_closed() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> ()>
@@ -45,6 +47,7 @@ pub fn make_classes() needs { Os } {
         && Kit.method2(c, sel(c"menu:willHighlightItem:"), Calls.highlight(), two)
         && Kit.method(c, sel(c"say:"), Calls.say(), one)
         && Kit.method(c, sel(c"screensMoved:"), Calls.screens(), one)
+        && Kit.method(c, sel(c"ending:"), Calls.ending(), one)
         && Kit.method2(c, sel(c"linkUp:device:"), Calls.link_up(), two)
         && Kit.method2(c, sel(c"linkDown:device:"), Calls.link_down(), two)
         && Kit.method_i(c, sel(c"connectionComplete:status:"), Calls.opened(), int)
@@ -194,6 +197,7 @@ priv fn settings_menu(h: u64) -> Obj needs { Os } {
     Kit.add_item(m, folder("They Go to the Mac With", trigger_menu(h)))
     line(m)
     Kit.add_item(m, tick(item("Allow Remote Control of This Mac", if open { "peeking:off" } else { "peeking:on" }, h), open))
+    if with<bool>(h, { mut a => a.awake.refused }) { Kit.add_item(m, item("Stay Awake With the Lid Shut, When Plugged In…", "stay-awake", h)) }
     Kit.add_item(m, folder("Add a Mac", add_menu(h)))
     if !trusted.is_empty() {
         let gone = new_menu()
@@ -401,6 +405,7 @@ pub fn run(h: u64, command: str) needs { Os } {
         "window" => { let p = std.text.splitn(what, ":", 2); if p.len() == 2 { peek_at(h, p[0], (std.text.parse_u64(p[1]) ?? 0).to_u32(), false) } }
         "peek-stop" => stop_hosting(h, "stopped from the menu")
         "peek-leave" => stop_viewing(h, "stopped from the menu")
+        "stay-awake" => allow_awake(h)
         "peeking" => allow_peeking(h, what == "on")
         "diagnostics" => ask_all(h, .Diagnostics, [])
         "quit" => Kit.terminate(Kit.app(Kit.app_class()), .None)
@@ -426,7 +431,8 @@ priv fn pretend(h: u64, lever: str, to: str) needs { Os } {
     match lever {
         "display" => { with<()>(h) { mut a => a.pretend.display = to == "on" }; moved(h, .ExternalDisplay) }
         "dock" => { with<()>(h) { mut a => a.pretend.dock = to == "on" }; moved(h, .ConnectedHardware) }
-        "power" => with<()>(h) { mut a => a.pretend.power = match to { "ac" => .Some(true), "battery" => .Some(false), _ => .None } }
+        "power" => { with<()>(h) { mut a => a.pretend.power = match to { "ac" => .Some(true), "battery" => .Some(false), _ => .None } }; stay_awake(h) }
+        "lid" => { with<()>(h) { mut a => a.pretend.shut = to == "shut" }; stay_awake(h) }
         "sleep" => tell(h, .WillSleep)
         "wake" => tell(h, .Woke)
         "show-code" => { let code = new_code(h); log(h, "code $code") }

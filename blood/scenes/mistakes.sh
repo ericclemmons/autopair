@@ -35,3 +35,8 @@ one 17 "a window that was full screen comes back small" lend.blood 's/full: h\.s
 one 18 "an old answer counts for a new recording" lend.blood 's/if turn == l\.turn \&\& /if /' &
 one 19 "nobody notices that the window was closed" lend.blood 's/l\.out\.push\(\.Check\)/{}/' &
 wait
+one 20 "somebody switches it off, and nobody notices" awake.blood 's/plugged \|\| first/first/' &
+one 21 "stays awake on battery" awake.blood 's/see\.plugged == \.Some\(true\)/true/' &
+one 22 "falls asleep in the middle of an update" awake.blood 's/see\.shut \|\| a\.said/a.said/' &
+one 23 "unplugged while it's shut, it stays awake" awake.blood 's/\[\.NeverSleep\(false\), \.SleepNow\]/[.NeverSleep(false)]/' &
+wait
